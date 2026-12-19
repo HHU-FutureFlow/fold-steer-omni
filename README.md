@@ -6,7 +6,7 @@ ai写的每一行代码我问你你要不知道是什么吃我一次大警告。
 
 基于 FF-s-Framework 的 STM32F407 双板工程。云台板读取遥控器和 IMU，控制大小 Pitch。底盘板控制 Yaw 和半舵轮底盘，两板通过 CAN1 交换指令与反馈。
 
-**当前进度**　Yaw 和小 Pitch 已实现基于 IMU 的角度、角速度双环控制，大 Pitch 已实现展开和收起。双环参数仍在调试。折叠时的 Yaw 机械角已测得 **0.64031 rad**，自动对位与跨圈处理尚未接入。
+**当前进度**　Yaw 和小 Pitch 已实现基于 IMU 的角度、角速度双环控制，大 Pitch 已实现展开和收起。双环参数仍在调试。折叠时的 Yaw 机械角已测得 **0.64031 rad**，自动对位与跨圈处理尚未接入，拨盘电机没加。
 
 ## 调车上电
 
@@ -122,17 +122,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-底盘固件位于 `build/chassis/basic_framework.elf`，云台固件位于 `build/gimbal/gimbal.elf`。构建不会自动烧录。
 
-[离线测试入口](tests/run.py) 依赖 Python 和主机 GCC。当前脚本会在第一组失败时停止，下面是分组复查的结果。
 
-| 测试 | 当前结果 |
-| --- | --- |
-| 舵轮解算 | 126 项中 12 项失败。左前轮零位在测试中为 `106.60928°`，在代码中为 `22.63103°`。以重新装配后的实测值为准 |
-| 裁判系统解析 | 两板分别运行均通过，实车通信仍待验证 |
-| 旧折叠状态机 | 测试依赖已停用的 `FoldState`、`FoldInput`，目前无法编译。该测试不覆盖当前 SwC 直接控制大 Pitch 的路径 |
 
-[遥控解包](gimbal/modules/remote/remote_control.c) · [操控逻辑](gimbal/application/cmd/robot_cmd.c) · [SP 通信](gimbal/modules/master_machine/sp_protocol.c) · [原接线示意图](image.png) · [历史移植说明](移植说明.md)
-
-历史说明中的 DT7 映射、X/B 键折叠流程和旧标定值不适用于当前 SBUS 版本。
 
