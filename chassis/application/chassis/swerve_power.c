@@ -1,10 +1,10 @@
 /**
- * @file    power_manager.c
- * @brief   底盘功率模型 + 统一比例限幅 + 舵轮预算拆分
+ * @file    swerve_power.c
+ * @brief   驱动电机功率模型 + 统一比例限幅
  * @details 算法与实测参数来自 304 战队 PowerManager（MIT），针对半舵底盘做了适配：
- *          - 电机数量运行期化（2 只驱动 3508 + 2 只转向 6020）；
+ *          - 电机数量运行期化（2 只驱动 3508）；
  *          - 限幅用"统一比例"，保证左右轮电流比不变，避免差速打滑；
- *          - 转向功率单独估算并从总预算中扣除。
+ *          - 功率预算仅用于驱动电机。
  */
 
 #include "swerve_power.h"
@@ -35,14 +35,6 @@ void PowerMotorModelInitM3508(PowerMotorModel_s *m)
     PowerMotorModelInit(m,
                         PM_M3508_K0, PM_M3508_K1, PM_M3508_K2,
                         PM_M3508_K3, PM_M3508_K4, PM_M3508_K5,
-                        PM_CURRENT_CONVERSION);
-}
-
-void PowerMotorModelInitGm6020(PowerMotorModel_s *m)
-{
-    PowerMotorModelInit(m,
-                        PM_GM6020_K0, PM_GM6020_K1, PM_GM6020_K2,
-                        PM_GM6020_K3, PM_GM6020_K4, PM_GM6020_K5,
                         PM_CURRENT_CONVERSION);
 }
 

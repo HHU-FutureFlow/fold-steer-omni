@@ -23,7 +23,7 @@ float ref;
 //板间通信内容的缓存
 static Yaw_Ctrl_Cmd_s yaw_cmd_send;
 static Yaw_Upload_Data_s yaw_feedback_recv;
-static uint16_t yaw_motor_single_round_angle;
+static float yaw_motor_single_round_angle;
 
 
 static Publisher_t *gimbal_pub;                   // 云台应用消息发布者(云台反馈给cmd)
@@ -187,13 +187,21 @@ void GimbalTask()
     // ...
 
 
+    gimbal_feedback_data.yaw_online = 0;
+    uint32_t irq_mask = __get_PRIMASK();
+    __disable_irq();
     if (CANCommIsOnline(yaw_can_comm))
     {
         Yaw_Upload_Data_s *yaw_feedback = (Yaw_Upload_Data_s *)CANCommGet(yaw_can_comm);
 
         yaw_feedback_recv = *yaw_feedback;
-        yaw_motor_single_round_angle = yaw_feedback_recv.yaw_motor_single_round_angle;
+        if (yaw_feedback_recv.online && isfinite(yaw_feedback_recv.yaw_motor_single_round_angle))
+        {
+            yaw_motor_single_round_angle = yaw_feedback_recv.yaw_motor_single_round_angle;
+            gimbal_feedback_data.yaw_online = 1;
+        }
     }
+    __set_PRIMASK(irq_mask);
 
 
     // 设置反馈数据,主要是imu和yaw的ecd

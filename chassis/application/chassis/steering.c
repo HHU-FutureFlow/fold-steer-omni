@@ -8,8 +8,9 @@
 #define DRIVE_MAX_RPM 9000.0f
 #define MANUAL_ACCEL_MMPS2 2000.0f
 #define DRIVE_SPEED_HEADROOM_RPM 1800.0f
-/* 暂用的修正值，以 GM6020 编码器坐标系为准。 */
-#define STEER_ZERO_TRIM_DEG (-90.0f)
+#define STEERING_HOLD_ENTER_RPM 200.0f
+#define STEERING_HOLD_EXIT_RPM  300.0f
+#define STEERING_REVERSE_HYSTERESIS_DEG 5.0f
 
 static const float rpm_per_mmps = 60.0f * DRIVE_GEAR_RATIO / (6.28318530718f * WHEEL_RADIUS_MM);
 
@@ -21,8 +22,8 @@ static const struct
     float angle_direction;
     float drive_direction;
 } modules[STEERING_MODULE_CNT] = {
-    {+175.0f, +150.0f, 112.63103f + STEER_ZERO_TRIM_DEG, -1.0f, +1.0f}, /* 左前 */
-    {-175.0f, -150.0f, 192.69818f + STEER_ZERO_TRIM_DEG, -1.0f, -1.0f}, /* 右后 */
+    {+175.0f, +150.0f, 110.17f, -1.0f, +1.0f}, /* 左前：GM6020 实测机械零点 */
+    {-175.0f, -150.0f,  17.84f, -1.0f, -1.0f}, /* 右后：GM6020 实测机械零点 */
 };
 
 float Steering_SpinRateForRotorRpm(float rotor_rpm)
@@ -67,11 +68,46 @@ void Steering_Solve(const Steering_In_s *command,
                     const float raw_angle[STEERING_MODULE_CNT],
                     Steering_WheelTarget_s target[STEERING_MODULE_CNT])
 {
+    Steering_SolveWithState(command, raw_angle, NULL, target);
+}
+
+void Steering_SolveWithState(const Steering_In_s *command,
+                             const float raw_angle[STEERING_MODULE_CNT],
+                             Steering_WheelState_s state[STEERING_MODULE_CNT],
+                             Steering_WheelTarget_s target[STEERING_MODULE_CNT])
+{
     for (size_t i = 0; i < STEERING_MODULE_CNT; ++i)
     {
-        const float vx = command->vx - command->w * modules[i].y_mm;
-        const float vy = command->vy + command->w * modules[i].x_mm;
+        float vx = command->vx - command->w * modules[i].y_mm;
+        float vy = command->vy + command->w * modules[i].x_mm;
+        if (command->spin_mode)
+        {
+            // 小陀螺将旋转速度分量偏转 90 度，再与平移速度叠加。
+            vx = command->vx - command->w * modules[i].x_mm;
+            vy = command->vy - command->w * modules[i].y_mm;
+        }
         const float speed = hypotf(vx, vy);
+        const float rotor_rpm = fminf(speed * rpm_per_mmps, DRIVE_MAX_RPM);
+        Steering_WheelState_s *wheel = state ? &state[i] : NULL;
+
+        if (wheel)
+        {
+            if (!wheel->angle_valid)
+            {
+                wheel->held_angle_deg = raw_angle[i];
+                wheel->angle_valid = true;
+            }
+
+            /* 速度向量接近零时角度不可靠，保持上次舵角并停止驱动。
+             * 恢复阈值略高，防止在低速边界反复进出保持状态。 */
+            if (rotor_rpm <= STEERING_HOLD_ENTER_RPM ||
+                (!wheel->driving && rotor_rpm < STEERING_HOLD_EXIT_RPM))
+            {
+                wheel->driving = false;
+                target[i] = (Steering_WheelTarget_s){.angle_deg = wheel->held_angle_deg};
+                continue;
+            }
+        }
 
         if (speed == 0.0f)
         {
@@ -82,16 +118,30 @@ void Steering_Solve(const Steering_In_s *command,
         const float angle = atan2f(vy, vx) * RAD2DEG;
         const float raw_target = modules[i].zero_deg + angle * modules[i].angle_direction;
         float delta = remainderf(raw_target - raw_angle[i], 360.0f);
-        float rpm = fminf(speed * rpm_per_mmps, DRIVE_MAX_RPM) * modules[i].drive_direction;
+        float rpm = rotor_rpm * modules[i].drive_direction;
 
-        /* 选择转舵不超过 90° 的等效解。 */
-        if (fabsf(delta) > 90.0f)
+        /* 刚启动时选择最短路径，连续运动时在 85°～95° 内沿用上一方向。 */
+        const float error = fabsf(delta);
+        bool reversed = error > 90.0f;
+        if (wheel && wheel->driving)
+        {
+            reversed = wheel->reversed
+                           ? error >= 90.0f - STEERING_REVERSE_HYSTERESIS_DEG
+                           : error > 90.0f + STEERING_REVERSE_HYSTERESIS_DEG;
+        }
+        if (reversed)
         {
             delta -= copysignf(180.0f, delta);
             rpm = -rpm;
         }
 
         target[i] = (Steering_WheelTarget_s){raw_angle[i] + delta, rpm};
+        if (wheel)
+        {
+            wheel->held_angle_deg = target[i].angle_deg;
+            wheel->driving = true;
+            wheel->reversed = reversed;
+        }
     }
 }
 
@@ -108,7 +158,11 @@ float Steering_AlignmentScale(const Steering_WheelTarget_s target[STEERING_MODUL
 {
     float max_error_deg = 0.0f;
     for (size_t i = 0; i < STEERING_MODULE_CNT; ++i)
-        max_error_deg = fmaxf(max_error_deg, fabsf(target[i].angle_deg - raw_angle[i]));
+    {
+        /* 保持舵角的静止轮没有驱动需求，不应压低另一只运动轮的目标。 */
+        if (target[i].speed_rpm != 0.0f)
+            max_error_deg = fmaxf(max_error_deg, fabsf(target[i].angle_deg - raw_angle[i]));
+    }
 
     if (max_error_deg >= 90.0f)
         return 0.0f;

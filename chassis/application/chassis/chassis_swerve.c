@@ -32,7 +32,8 @@
 
 static DJIMotorInstance *steer[STEERING_MODULE_CNT];
 static DJIMotorInstance *drive[STEERING_MODULE_CNT];
- Steering_WheelTarget_s target[STEERING_MODULE_CNT];
+Steering_WheelTarget_s target[STEERING_MODULE_CNT];
+static Steering_WheelState_s steering_state[STEERING_MODULE_CNT];
 #if SWERVE_TEST_STAGE >= 1
 volatile struct
 {
@@ -40,35 +41,26 @@ volatile struct
     float drive_target_rpm[STEERING_MODULE_CNT];
     float steer_error_deg[STEERING_MODULE_CNT];
     float drive_scale;
-    float steer_power_w;
     float drive_budget_w;
     int16_t drive_current[STEERING_MODULE_CNT];
-    float feedforward[STEERING_MODULE_CNT];
 } chassis_swerve_test_debug;
 #endif
 
 #if SWERVE_TEST_STAGE >= 2
 static PowerMotorModel_s drive_power_model;
-static PowerMotorModel_s steer_power_model;
 static float drive_feedforward[STEERING_MODULE_CNT];
 static float previous_drive_rpm[STEERING_MODULE_CNT];
 
-/* 第 2 组功率约束。先给转舵留预算，再按同一比例缩放两路驱动电流。 */
+/* 第 2 组功率约束。仅计算驱动电机功率，按同一比例缩放两路驱动电流。 */
 static void LimitDriveCurrent(DJIMotorInstance *const *motors, int16_t *requests, size_t count)
 {
     int16_t *drive_request[STEERING_MODULE_CNT] = {0};
-    float steer_w = 0.0f;
     for (size_t j = 0; j < count; ++j)
     {
         for (uint8_t i = 0; i < STEERING_MODULE_CNT; ++i)
         {
             if (motors[j] == drive[i])
                 drive_request[i] = &requests[j];
-            if (motors[j] == steer[i] && steer[i]->stop_flag != MOTOR_STOP)
-            {
-                const float rpm = steer[i]->measure.speed_aps / RPM_2_ANGLE_PER_SEC;
-                steer_w += fmaxf(0.0f, PowerMotorPredictPower(&steer_power_model, requests[j], rpm));
-            }
         }
     }
 
@@ -82,15 +74,13 @@ static void LimitDriveCurrent(DJIMotorInstance *const *motors, int16_t *requests
         rpm[i] = drive[i]->measure.speed_aps / RPM_2_ANGLE_PER_SEC;
     }
 
-    float demand = steer_w;
+    float demand = 0.0f;
     for (size_t i = 0; i < STEERING_MODULE_CNT; ++i)
         demand += fmaxf(0, PowerMotorPredictPower(&drive_power_model, desired[i], rpm[i]));
     const float limit = fminf(PM_CHASSIS_POWER_LIMIT_W, SwervePowerBudget(demand));
-    const float budget_w = fmaxf(0.0f, limit * (1.0f - SWERVE_MARGIN)
-                                - steer_w * PM_STEER_POWER_SCALE - PM_STEER_POWER_RESERVE);
+    const float budget_w = fmaxf(0.0f, limit * (1.0f - SWERVE_MARGIN));
     const float scale = PowerCalcDriveScale(&drive_power_model, desired, rpm, STEERING_MODULE_CNT, budget_w);
     chassis_swerve_test_debug.drive_scale = scale;
-    chassis_swerve_test_debug.steer_power_w = steer_w;
     chassis_swerve_test_debug.drive_budget_w = budget_w;
 
     for (uint8_t i = 0; i < STEERING_MODULE_CNT; ++i)
@@ -193,7 +183,6 @@ void ChassisSwerveInit(void)
 
 #if SWERVE_TEST_STAGE >= 2
     PowerMotorModelInitM3508(&drive_power_model);
-    PowerMotorModelInitGm6020(&steer_power_model);
     DJIMotorSetOutputLimiter(LimitDriveCurrent);
 #endif
     for (uint8_t i = 0; i < STEERING_MODULE_CNT; ++i)
@@ -206,6 +195,7 @@ void ChassisSwerveInit(void)
 
 void ChassisSwerveStop(void)
 {
+    memset(steering_state, 0, sizeof(steering_state));
     for (uint8_t i = 0; i < STEERING_MODULE_CNT; ++i)
     {
         DJIMotorStop(steer[i]);
@@ -213,7 +203,6 @@ void ChassisSwerveStop(void)
 #if SWERVE_TEST_STAGE >= 2
         drive_feedforward[i] = 0.0f;
         previous_drive_rpm[i] = 0.0f;
-        chassis_swerve_test_debug.feedforward[i] = 0.0f;
 #endif
     }
 }
@@ -248,7 +237,7 @@ void ChassisSwerveUpdate(const Steering_In_s *command, float dt)
     for (uint8_t i = 0; i < STEERING_MODULE_CNT; ++i)
         raw_angle[i] = steer[i]->measure.total_angle;
 
-    Steering_Solve(command, raw_angle, target);
+    Steering_SolveWithState(command, raw_angle, steering_state, target);
     /* 第 1 组舵角限驱。按误差较大的一侧同步降低两轮的轮速目标。 */
 #if SWERVE_TEST_STAGE >= 1
     const float alignment = Steering_AlignmentScale(target, raw_angle);
@@ -302,7 +291,6 @@ void ChassisSwerveUpdate(const Steering_In_s *command, float dt)
         }
         drive_feedforward[i] = fmaxf(-SWERVE_ACCEL_CURRENT_MAX, fminf(SWERVE_ACCEL_CURRENT_MAX, ff));
         previous_drive_rpm[i] = drive_rpm;
-        chassis_swerve_test_debug.feedforward[i] = drive_feedforward[i];
 #endif
         DJIMotorSetRef(steer[i], target[i].angle_deg);
         DJIMotorSetRef(drive[i], drive_rpm * RPM_2_ANGLE_PER_SEC);
