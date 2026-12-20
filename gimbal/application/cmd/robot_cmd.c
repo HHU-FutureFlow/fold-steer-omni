@@ -176,6 +176,8 @@ static void CalcOffsetAngle(void)
 
 
 #define RC_STICK_DEADZONE 20
+/* VrB 旋钮（CH6，±660）拧过该阈值后进入视觉自瞄，阈值待实车确认。 */
+#define RC_VISION_VRB_THRESHOLD 300
 
 static void RemoteControlSet(const RC_ctrl_t *input)
 {
@@ -354,7 +356,8 @@ static void MouseKeySet(const RC_ctrl_t *input)
  *        (绝对角 + INS 会双倍偏). 符号仍在消费口取反(见 VISION_YAW_SIGN).
  *        yaw 得到云台绝对目标后经 CAN1 0x350 发底盘板执行(底盘 yaw 环跟随该角度);
  *        pitch 云台板本地闭环(经 gimbal_cmd_send.pitch 送至云台角度环).
- *        gimbal_mode 仅由右开关决定(GYRO/FREE), 视觉 mode 仅由左开关[中]门控, 两路不可混淆.
+ *        视觉模式下 gimbal_mode 统一设为 GYRO_MODE; 视觉 mode 由 SwA 下档 + VrB 阈值
+ *        (SBUS)或左开关[中](图传/DBUS)门控.
  */
 static void VisionAimSet(void)
 {
@@ -548,15 +551,29 @@ void RobotCMDTask()
     if (!EmergencyHandler(&input, online))
     {
         if (input.rc.sw[RC_SBUS_SW_SWA] == -1)
-            RemoteControlSet(&input);
+        {
+            // SwA 下档允许控制：VrB 拧到视觉档位后进入视觉自瞄，否则用遥控器控制。
+            if (input.rc.ch[RC_SBUS_CH_VRB] > RC_VISION_VRB_THRESHOLD)
+            {
+                gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+                // 视觉只接管云台与发射，底盘模式仍沿用 SwB/SwC 开关。
+                chassis_cmd_send.chassis_mode =
+                    input.rc.sw[RC_SBUS_SW_SWC] == 1
+                        ? CHASSIS_NO_FOLLOW
+                        : CHASSIS_FOLLOW_GIMBAL_YAW;
+                if (input.rc.sw[RC_SBUS_SW_SWB] == -1)
+                    chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+                chassis_cmd_send.vx = chassis_cmd_send.vy = 0.0f;
+                VisionAimSet();
+            }
+            else
+                RemoteControlSet(&input);
+        }
         else if (switch_is_up(input.rc.switch_left))
             MouseKeySet(&input);
         else if (switch_is_mid(input.rc.switch_left))
         {
-#if REMOTE_SRC_VIDEO_LINK
-            gimbal_cmd_send.gimbal_mode = switch_is_mid(input.rc.switch_right)
-                                              ? GIMBAL_FREE_MODE : GIMBAL_GYRO_MODE;
-#endif
+            gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
             VisionAimSet();
         }
         gimbal_cmd_send.pitch = LimitPitchTarget(gimbal_cmd_send.pitch);
