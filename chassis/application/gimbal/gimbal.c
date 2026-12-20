@@ -82,6 +82,7 @@ void GimbalInit()
     // 电机对total_angle闭环,上电时为零,会保持静止,收到遥控器数据再动
 
     yaw_motor = DMMotorInit(&yaw_config);
+    yaw_motor->motor_daemon->temp_count = 0; // 首次收到电机反馈后才标记在线
 
     CANComm_Init_Config_s yaw_comm_config = {
         .can_config = {
@@ -134,9 +135,10 @@ void GimbalTask()
         DMMotorSetRef(yaw_motor, yaw_cmd_recv.yaw_ref);
     }
 
-    yaw_feedback_send.yaw_motor_single_round_angle =
+    motor_angle = yaw_motor->measure.position;
+    yaw_feedback_send.yaw_motor_single_round_angle = motor_angle * RAD_2_DEGREE;
     yaw_feedback_send.yaw_angle = yaw_cmd_recv.yaw_angle;
-    yaw_feedback_send.online = 1;
+    yaw_feedback_send.online = DaemonIsOnline(yaw_motor->motor_daemon);
 
     CANCommSend(yaw_can_comm, (uint8_t *)&yaw_feedback_send);
 
@@ -144,7 +146,6 @@ void GimbalTask()
         
     debug_yaw_ref=yaw_cmd_recv.yaw_ref;
     debug_yaw_now=yaw_cmd_recv.yaw_angle;
-    motor_angle=yaw_motor->measure.position;
     
     
 }

@@ -40,22 +40,6 @@ static CANInstance sender_assignment[10] = {
  */
 static uint8_t sender_enable_flag[10] = {0};
 
-// [yaw 电流观测] VarScope 观测: 仅 GM6020(yaw) 电机写入, 不影响其他电机分支
-volatile float dbg_yaw_current_ref = 0.0f;  // yaw 最终电流指令(限幅后 int16 set 转 float)
-volatile float dbg_yaw_current_peak = 0.0f; // yaw 电流指令峰值(逐周期 fabsf 捕获, 保留历史最大值)
-
-// [yaw CAN 发送观测] 发给 yaw 电机(GM6020)的 CAN 帧发送统计
-// dbg_yaw_can_tx_cnt  发送成功计数(每周期 +1, 200Hz 下应 ~200/s), 停增=帧未发出
-// dbg_yaw_can_tx_fail 发送失败计数(CANTransmit 返回 0: mailbox 满/bus busy, bsp_can 已 LOGWARNING)
-// dbg_yaw_tx_group    yaw 电机所在发送组号(每周期由 GM6020 分支刷新, 仅内部统计用)
-volatile uint32_t dbg_yaw_can_tx_cnt = 0;
-volatile uint32_t dbg_yaw_can_tx_fail = 0;
-volatile uint8_t  dbg_yaw_tx_group = 0xFF;
-// [yaw 限幅观测] 当前 yaw 控制帧允许的最大码值: 30000=电压帧(0x1FF/0x2FF), 16384=电流帧(0x1FE/0x2FE)
-volatile float    dbg_yaw_tx_cap = 0.0f;
-// [yaw 帧观测] yaw 实际写入的控制帧标准ID, VarScope 应看到 0x1FF(511); 若是 0x1FE(510) 说明仍在电流帧分支
-volatile uint16_t dbg_yaw_frame_id = 0;
-
 /**
  * @brief 根据电调/拨码开关上的ID,根据说明书的默认id分配方式计算发送ID和接收ID,
  *        并对电机进行分组以便处理多电机控制命令
@@ -274,11 +258,19 @@ void DJIMotorSetRef(DJIMotorInstance *motor, float ref)
 }
 
 // 为所有电机实例计算三环PID,发送控制报文
+/* CAN1 兼有板间通信，常规电机报文按组交替发送，给 0x312 留出带宽。 */
+volatile uint32_t dbg_dji_can1_tx_count;
+volatile uint32_t dbg_dji_can1_tx_fail;
+static uint8_t can1_tx_phase;
+static uint8_t last_sent_stop_mask[10];
+
 static DJIMotorOutputLimiter output_limiter;
 void DJIMotorSetOutputLimiter(DJIMotorOutputLimiter limiter) { output_limiter = limiter; }
 void DJIMotorControl()
 {
     int16_t requests[DJI_MOTOR_CNT] = {0};
+    uint8_t stop_mask[10] = {0};
+    uint16_t sent_groups = 0;
     // 直接保存一次指针引用从而减小访存的开销,同样可以提高可读性
     uint8_t group, num; // 电机组号和组内编号
     int16_t set;        // 电机控制CAN发送设定值
@@ -306,9 +298,6 @@ void DJIMotorControl()
         if (motor->pid_freeze)
         {
             set = (int16_t)motor->pid_freeze_out;
-            if (motor->motor_type == GM6020)
-                dbg_yaw_current_ref = (float)set; // [yaw 电流观测] 冻结期间同样记录实际发送电流
-
             requests[i] = motor->stop_flag == MOTOR_STOP ? 0 : set;
             continue;
         }
@@ -361,8 +350,13 @@ void DJIMotorControl()
         motor = dji_motor_instance[i];
         group = motor->sender_group;
         num = motor->message_num;
-        set = motor->stop_flag == MOTOR_STOP ? 0 : requests[i];
-        motor->pid_freeze_out = set;
+        set = requests[i];
+        if (motor->stop_flag == MOTOR_STOP)
+        {
+            set = 0;
+            stop_mask[group] |= 1u << num;
+        }
+        requests[i] = set;
         sender_assignment[group].tx_buff[2*num] = (uint8_t)((uint16_t)set >> 8);
         sender_assignment[group].tx_buff[2*num+1] = (uint8_t)set;
     }
@@ -372,16 +366,36 @@ void DJIMotorControl()
     {
         if (sender_enable_flag[i])
         {
+            const uint8_t on_can1 = sender_assignment[i].can_handle == &hcan1;
+            /* 常规控制约 500 Hz，停止/恢复状态变化立即发送；
+             * 发送失败时保留上次成功状态，下一拍继续重试。 */
+            if (on_can1 && (i & 1u) != can1_tx_phase &&
+                stop_mask[i] == last_sent_stop_mask[i])
+                continue;
+
             uint8_t tx_ok = CANTransmit(&sender_assignment[i], 1);
-            // [yaw CAN 发送观测] 只统计 yaw 电机所在发送组的成败
-            if (i == (size_t)dbg_yaw_tx_group)
+            if (tx_ok)
+            {
+                last_sent_stop_mask[i] = stop_mask[i];
+                sent_groups |= 1u << i;
+            }
+            if (on_can1)
             {
                 if (tx_ok)
-                    dbg_yaw_can_tx_cnt++;   // 发送成功(帧已进 mailbox)
+                    ++dbg_dji_can1_tx_count;
                 else
-                    dbg_yaw_can_tx_fail++;  // 发送失败(mailbox 满/bus busy)
+                    ++dbg_dji_can1_tx_fail;
             }
         }
+    }
+    can1_tx_phase ^= 1u;
+
+    /* 冻结值记录已成功提交的最后一帧电流，而非未发送的计算结果。 */
+    for (size_t i = 0; i < idx; ++i)
+    {
+        motor = dji_motor_instance[i];
+        if (sent_groups & (1u << motor->sender_group))
+            motor->pid_freeze_out = requests[i];
     }
 }
 

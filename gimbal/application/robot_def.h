@@ -29,7 +29,7 @@
 
 /* 机器人重要参数定义,注意根据不同机器人进行修改,浮点数需要以.0或f结尾,无符号以u结尾 */
 // 云台参数
-#define YAW_FORWARD_DEG 45.123646f // 仅用于对齐车头方向，不能用作收起时的停靠角
+#define YAW_FORWARD_DEG (-130.432696f) // 车头对齐时电机机械角 -2.27648 rad
 // IMU 安装修正后，小 Pitch 正方向、水平偏置（度）、角速度分量。
 #define PITCH_IMU_DIR (+1.0f)
 #define PITCH_LEVEL_OFFSET_DEG 0.0f

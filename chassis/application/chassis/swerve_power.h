@@ -1,5 +1,5 @@
 /**
- * 半舵轮功率估算。保留原舵轮项目的 304 战队 PowerManager 模型 (MIT)。
+ * 半舵轮驱动电机功率估算。保留原舵轮项目的 304 战队 PowerManager 模型 (MIT)。
  * I 为原始电流值 / 1000，N 为转子转速 rpm。
  * P = k0 + k1 |I| + k2 |N| + k3 I N + k4 I² + k5 N²。
  * 裁判系统与电容预算由框架的 modules/motor/power_manager 提供。
@@ -9,8 +9,6 @@
 
 #define PM_CHASSIS_POWER_LIMIT_W 100.0f
 #define SWERVE_MARGIN            0.02f
-#define PM_STEER_POWER_RESERVE   5.0f
-#define PM_STEER_POWER_SCALE     1.15f
 
 #define PM_M3508_K0                 0.65213f
 #define PM_M3508_K1                (-0.15659f)
@@ -18,13 +16,6 @@
 #define PM_M3508_K3                 0.00235415f
 #define PM_M3508_K4                 0.20022f
 #define PM_M3508_K5                 1.08e-7f
-
-#define PM_GM6020_K0                0.7507578f
-#define PM_GM6020_K1               (-0.0759636f)
-#define PM_GM6020_K2               (-0.00153397f)
-#define PM_GM6020_K3                0.01225624f
-#define PM_GM6020_K4                0.19101805f
-#define PM_GM6020_K5                0.0000066450f
 
 /** 反馈原始电流 → 模型输入电流 的换算系数（与原版 real_current_conversion 一致） */
 #define PM_CURRENT_CONVERSION       1000.0f
@@ -50,9 +41,6 @@ void PowerMotorModelInit(PowerMotorModel_s *m,
 
 /** @brief 用 304 实测的 M3508 参数初始化（驱动轮 3508 用这个） */
 void PowerMotorModelInitM3508(PowerMotorModel_s *m);
-
-/** @brief 用 304 实测的 GM6020 参数初始化（转向 6020 用这个，只做功率估算） */
-void PowerMotorModelInitGm6020(PowerMotorModel_s *m);
 
 /**
  * @brief 预测单个电机在该电流/转速下的输入功率(W)

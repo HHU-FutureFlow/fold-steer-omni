@@ -20,7 +20,7 @@ static void check(const char *name, float actual, float expected)
 
 int main(void)
 {
-    const float zero[STEERING_MODULE_CNT] = {106.60928f, 102.69818f};
+    const float zero[STEERING_MODULE_CNT] = {110.17f, 17.84f};
     Steering_WheelTarget_s target[STEERING_MODULE_CNT];
     Steering_In_s command = {.vx = 1000.0f};
     const float forward_rpm = 3001.26f;
@@ -122,6 +122,48 @@ int main(void)
     check("gimbal yaw changes steer0 target", target[0].angle_deg, zero[0]);
     check("gimbal yaw changes steer1 target", target[1].angle_deg, zero[1]);
 
+
+    /* Reproduce the near-zero velocity and 90-degree direction boundary. */
+    Steering_WheelState_s state[STEERING_MODULE_CNT] = {0};
+    command = (Steering_In_s){.vx = 1000.0f};
+    Steering_SolveWithState(&command, zero, state, target);
+    check("active drive holds the solved angle", target[0].angle_deg, zero[0]);
+    command = (Steering_In_s){.vx = 80.0f};
+    Steering_SolveWithState(&command, zero, state, target);
+    check("moving wheel stays active inside speed hysteresis", state[0].driving, 1.0f);
+    command = (Steering_In_s){.vy = 50.0f};
+    Steering_SolveWithState(&command, zero, state, target);
+    check("near-zero vector holds last steering angle", target[0].angle_deg, zero[0]);
+    check("near-zero vector suppresses drive", target[0].speed_rpm, 0.0f);
+    command.vy = 80.0f;
+    Steering_SolveWithState(&command, zero, state, target);
+    check("holding wheel stays held inside speed hysteresis", state[0].driving, 0.0f);
+    check("holding angle does not follow noisy direction", target[0].angle_deg, zero[0]);
+    command.vy = 110.0f;
+    Steering_SolveWithState(&command, zero, state, target);
+    check("wheel resumes above hold release speed", state[0].driving, 1.0f);
+    check("wheel can steer in a new direction after release", target[0].angle_deg, zero[0] - 90.0f);
+
+    const float near_switch_deg[] = {89.0f, 93.0f, 96.0f, 87.0f, 84.0f};
+    const bool expected_reverse[] = {false, false, true, true, false};
+    state[0] = (Steering_WheelState_s){0};
+    state[1] = (Steering_WheelState_s){0};
+    for (size_t i = 0; i < sizeof(near_switch_deg) / sizeof(near_switch_deg[0]); ++i)
+    {
+        const float angle = near_switch_deg[i] * STEERING_DEG2RAD;
+        command = (Steering_In_s){.vx = 1000.0f * cosf(angle), .vy = 1000.0f * sinf(angle)};
+        Steering_SolveWithState(&command, zero, state, target);
+        check("reverse selection has angle hysteresis", state[0].reversed, expected_reverse[i]);
+        check("reverse selection preserves equivalent speed", fabsf(target[0].speed_rpm), forward_rpm);
+        check("reverse selection preserves drive sign", target[0].speed_rpm < 0, expected_reverse[i]);
+    }
+    target[0] = (Steering_WheelTarget_s){.angle_deg = zero[0] - 90.0f};
+    target[1] = (Steering_WheelTarget_s){.angle_deg = zero[1], .speed_rpm = 1000.0f};
+    check("held wheel does not restrict aligned moving wheel", Steering_AlignmentScale(target, zero), 1.0f);
+    target[0].speed_rpm = 1000.0f;
+    check("perpendicular driven wheel still prevents drive", Steering_AlignmentScale(target, zero), 0.0f);
+    target[0].angle_deg = zero[0] - 93.0f;
+    check("angle hysteresis still prevents wrong-direction drive", Steering_AlignmentScale(target, zero), 0.0f);
 
     check("blocked wheel has bounded forward target", Steering_LimitWheelSpeed(9000.0f, 0.0f), 1800.0f);
     check("blocked wheel has bounded reverse target", Steering_LimitWheelSpeed(-9000.0f, 0.0f), -1800.0f);
