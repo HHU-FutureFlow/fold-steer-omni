@@ -312,9 +312,8 @@ void ChassisTask()
     }
     else
     {
-        // 舵轮坐标系 X 向前、Y 向左，指令 vy 向前、vx 向右。
-        Steering_In_s input = {.vx = cmd->vy, .vy = -cmd->vx,
-                               .spin_mode = cmd->chassis_mode == CHASSIS_ROTATE};
+        // 沿用原舵轮底盘的方向约定，按 W 沿 X 轴负方向运动，按 D 沿 Y 轴正方向运动。
+        Steering_In_s input = {.vx=-cmd->vy, .vy=cmd->vx};
         float spin = Steering_SpinRateForRotorRpm(3600.0f) * RAD_2_DEGREE;
         float wz = 0;
         if (cmd->chassis_mode == CHASSIS_ROTATE) wz = spin;
