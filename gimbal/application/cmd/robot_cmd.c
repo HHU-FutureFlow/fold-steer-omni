@@ -180,6 +180,8 @@ static void CalcOffsetAngle(void)
 
 
 #define RC_STICK_DEADZONE 20
+// VrB (CH6) 超过阈值进入视觉自瞄，阈值待实车确认。
+#define RC_VISION_VRB_THRESHOLD 300
 
 static void ApplySticks(const int16_t *ch)
 {
@@ -581,11 +583,31 @@ void RobotCMDTask()
         keyboard_shoot_fire_active = 0;
 #else
         if (input.rc.sw[RC_SBUS_SW_SWA] == -1)
-            RemoteControlSet(&input);
+        {
+            // SwA 下档允许控制：VrB 拧到视觉档位后进入视觉自瞄，否则用遥控器控制。
+            if (input.rc.ch[RC_SBUS_CH_VRB] > RC_VISION_VRB_THRESHOLD)
+            {
+                gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+                // 视觉只接管云台与发射，底盘模式仍沿用 SwB/SwC 开关。
+                chassis_cmd_send.chassis_mode =
+                    input.rc.sw[RC_SBUS_SW_SWC] == 1
+                        ? CHASSIS_NO_FOLLOW
+                        : CHASSIS_FOLLOW_GIMBAL_YAW;
+                if (input.rc.sw[RC_SBUS_SW_SWB] == -1)
+                    chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+                chassis_cmd_send.vx = chassis_cmd_send.vy = 0.0f;
+                VisionAimSet();
+            }
+            else
+                RemoteControlSet(&input);
+        }
         else if (switch_is_up(input.rc.switch_left))
             MouseKeySet(&input);
         else if (switch_is_mid(input.rc.switch_left))
+        {
+            gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
             VisionAimSet();
+        }
 #endif
         gimbal_cmd_send.pitch = LimitPitchTarget(gimbal_cmd_send.pitch);
     }

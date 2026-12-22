@@ -42,15 +42,48 @@ static SuperCapInstance *cap;
 static Steering_In_s previous;
 static uint32_t last_tick;
 
+/* 零力停机原因位掩码。记录触发瞬间的数据，便于低频监视器定位间歇掉线。 */
+enum
+{
+    CHASSIS_STOP_NO_FRAME       = 1u << 0,
+    CHASSIS_STOP_RX_TIMEOUT     = 1u << 1,
+    CHASSIS_STOP_COMM_OFFLINE   = 1u << 2,
+    CHASSIS_STOP_ZERO_COMMAND   = 1u << 3,
+    CHASSIS_STOP_INVALID_MODE   = 1u << 4,
+    CHASSIS_STOP_INVALID_VALUE  = 1u << 5,
+    CHASSIS_STOP_MOTOR_OFFLINE  = 1u << 6,
+};
+
+volatile struct
+{
+    uint32_t rx_seq;
+    uint32_t rx_age_ms;
+    uint8_t comm_online;
+    uint8_t motor_online_mask;
+    uint32_t received_mode;
+    uint32_t stop_reason;
+    uint32_t stop_count;
+    uint32_t reason_count[7];
+    uint32_t last_stop_reason;
+    uint32_t last_stop_ms;
+    uint32_t last_stop_rx_seq;
+    uint32_t last_stop_rx_age_ms;
+    uint8_t last_stop_motor_mask;
+    uint32_t last_stop_received_mode;
+} chassis_stop_debug;
+
+volatile float chassis_spin_target_deg_s;
+volatile float chassis_spin_planned_deg_s;
+
 void ChassisInit(void)
 {
     SwervePowerInit();
     ChassisSwerveInit();
     ChassisSwerveStop();
     ChassisSpinPlanInit();
-    referee_data = UITaskInit(&huart6, &ui_data);//裁判系统
+    referee_data = UITaskInit(&huart6, &ui_data);
 
-    PowerMeterInit();//功率计初始化（真的有功率计吗？）
+    PowerMeterInit();
 #if PM_METER_USE_I2C
     INA228_Init_Config_s ina_cfg = {
         .hi2c = &hi2c2, .addr = INA228_ADDR_DEFAULT,
@@ -197,6 +230,7 @@ static void UpdatePowerFeedback(void)
 
 void ChassisTask()
 {
+    uint32_t stop_reason = 0;
 #ifdef ONE_BOARD
     SubGetMessage(chassis_sub, &chassis_cmd_recv);
 #endif
@@ -204,12 +238,23 @@ void ChassisTask()
     // 0x312 分包接收完成时由中断更新，整帧快照避免速度和放电许可来自不同周期。
     uint32_t irq_mask = __get_PRIMASK();
     __disable_irq();
-    if (chasiss_can_comm->rx_seq && HAL_GetTick()-chasiss_can_comm->rx_ms < 30U &&
-        CANCommIsOnline(chasiss_can_comm))
+    const uint32_t rx_seq = chasiss_can_comm->rx_seq;
+    const uint32_t rx_age_ms = rx_seq ? HAL_GetTick() - chasiss_can_comm->rx_ms : UINT32_MAX;
+    const uint8_t comm_online = CANCommIsOnline(chasiss_can_comm);
+    if (!rx_seq)
+        stop_reason |= CHASSIS_STOP_NO_FRAME;
+    else if (rx_age_ms >= 30U)
+        stop_reason |= CHASSIS_STOP_RX_TIMEOUT;
+    if (!comm_online)
+        stop_reason |= CHASSIS_STOP_COMM_OFFLINE;
+    if (!stop_reason)
         chassis_cmd_recv = *(Chassis_Ctrl_Cmd_s *)CANCommGet(chasiss_can_comm);
     else
         chassis_cmd_recv = (Chassis_Ctrl_Cmd_s){.chassis_mode = CHASSIS_ZERO_FORCE};
     __set_PRIMASK(irq_mask);
+    chassis_stop_debug.rx_seq = rx_seq;
+    chassis_stop_debug.rx_age_ms = rx_age_ms;
+    chassis_stop_debug.comm_online = comm_online;
 #endif
 
     const uint32_t now = HAL_GetTick();
@@ -217,10 +262,44 @@ void ChassisTask()
     last_tick = now;
     float dt = elapsed && elapsed <= 20 ? 0.001f * elapsed : 0.005f;
     Chassis_Ctrl_Cmd_s *cmd = &chassis_cmd_recv;
-    if (cmd->chassis_mode < CHASSIS_ROTATE || cmd->chassis_mode > CHASSIS_FOLLOW_GIMBAL_YAW ||
-        !isfinite(cmd->vx) || !isfinite(cmd->vy) || !isfinite(cmd->offset_angle) ||
-        ChassisSwerveMotorOnlineMask() != CHASSIS_SWERVE_ALL_MOTORS_ONLINE)
-        *cmd = (Chassis_Ctrl_Cmd_s){.chassis_mode=CHASSIS_ZERO_FORCE};
+    if (!stop_reason)
+    {
+        chassis_stop_debug.received_mode = cmd->chassis_mode;
+        if (cmd->chassis_mode == CHASSIS_ZERO_FORCE)
+            stop_reason |= CHASSIS_STOP_ZERO_COMMAND;
+        else if (cmd->chassis_mode < CHASSIS_ROTATE || cmd->chassis_mode > CHASSIS_FOLLOW_GIMBAL_YAW)
+            stop_reason |= CHASSIS_STOP_INVALID_MODE;
+        if (!isfinite(cmd->vx) || !isfinite(cmd->vy) || !isfinite(cmd->offset_angle))
+            stop_reason |= CHASSIS_STOP_INVALID_VALUE;
+    }
+
+    const uint8_t motor_mask = ChassisSwerveMotorOnlineMask();
+    chassis_stop_debug.motor_online_mask = motor_mask;
+    if (motor_mask != CHASSIS_SWERVE_ALL_MOTORS_ONLINE)
+        stop_reason |= CHASSIS_STOP_MOTOR_OFFLINE;
+
+    if (stop_reason)
+    {
+        /* 每种新增的原因分别计数，即使监视器漏采停机瞬间也能追踪。 */
+        const uint32_t new_reasons = stop_reason & ~chassis_stop_debug.stop_reason;
+        for (uint8_t bit = 0; bit < 7; ++bit)
+        {
+            if (new_reasons & (1u << bit))
+                ++chassis_stop_debug.reason_count[bit];
+        }
+        if (!chassis_stop_debug.stop_reason)
+        {
+            ++chassis_stop_debug.stop_count;
+            chassis_stop_debug.last_stop_reason = stop_reason;
+            chassis_stop_debug.last_stop_ms = now;
+            chassis_stop_debug.last_stop_rx_seq = chassis_stop_debug.rx_seq;
+            chassis_stop_debug.last_stop_rx_age_ms = chassis_stop_debug.rx_age_ms;
+            chassis_stop_debug.last_stop_motor_mask = motor_mask;
+            chassis_stop_debug.last_stop_received_mode = chassis_stop_debug.received_mode;
+        }
+        *cmd = (Chassis_Ctrl_Cmd_s){.chassis_mode = CHASSIS_ZERO_FORCE};
+    }
+    chassis_stop_debug.stop_reason = stop_reason;
 
     UpdatePowerFeedback();
     if (cmd->chassis_mode == CHASSIS_ZERO_FORCE)
@@ -228,6 +307,8 @@ void ChassisTask()
         ChassisSwerveStop();
         previous = (Steering_In_s){0};
         ChassisSpinPlanInit();
+        chassis_spin_target_deg_s = 0.0f;
+        chassis_spin_planned_deg_s = 0.0f;
     }
     else
     {
@@ -238,7 +319,9 @@ void ChassisTask()
         if (cmd->chassis_mode == CHASSIS_ROTATE) wz = spin;
         if (cmd->chassis_mode == CHASSIS_FOLLOW_GIMBAL_YAW)
             wz = fmaxf(-spin, fminf(spin, -1.5f * cmd->offset_angle * fabsf(cmd->offset_angle)));
-        input.w = ChassisSpinPlan(wz) * DEGREE_2_RAD;
+        chassis_spin_target_deg_s = wz;
+        chassis_spin_planned_deg_s = ChassisSpinPlan(wz);
+        input.w = chassis_spin_planned_deg_s * DEGREE_2_RAD;
         Steering_RampTranslation(&input, &previous, dt);
         previous = input;
         Steering_ToBodyFrame(&input, cmd->offset_angle);
