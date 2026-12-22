@@ -20,15 +20,20 @@ float friction_l_speed;
 
 // ------------------- VarScope 调试观测变量 -------------------
 // 摩擦轮反馈(speed/cur)已在 dji_motor.c 内做一阶低通滤波, 此处直接桥接滤波后值;
-// out 取电流环输出(最终下发电流量), loader 系列取底盘经 CAN 回传的实测值。
+// out 是 PID 限幅后的计算值，停机时驱动还会把 CAN 指令清零。
 volatile float dbg_fric_l_speed = 0.0f;    // 左摩擦轮实测转速(滤波后, deg/s)
 volatile float dbg_fric_r_speed = 0.0f;    // 右摩擦轮实测转速(滤波后, deg/s)
 volatile float dbg_fric_l_ref = 0.0f;      // 左摩擦轮目标转速(speed_PID.Ref, deg/s)
 volatile float dbg_fric_r_ref = 0.0f;      // 右摩擦轮目标转速(speed_PID.Ref, deg/s)
 volatile float dbg_fric_l_cur = 0.0f;      // 左摩擦轮实测电流(滤波后, A 计数)
 volatile float dbg_fric_r_cur = 0.0f;      // 右摩擦轮实测电流(滤波后, A 计数)
-volatile float dbg_fric_l_out = 0.0f;      // 左摩擦轮电流环输出(给定电流, 限幅前)
-volatile float dbg_fric_r_out = 0.0f;      // 右摩擦轮电流环输出(给定电流, 限幅前)
+volatile float dbg_fric_l_out = 0.0f;
+volatile float dbg_fric_r_out = 0.0f;
+// 最近一次反馈的 CPU 周期时间戳，会回绕。电机静止时也应持续更新。
+volatile uint32_t dbg_fric_l_rx_tick;
+volatile uint32_t dbg_fric_r_rx_tick;
+volatile uint8_t dbg_fric_l_online;
+volatile uint8_t dbg_fric_r_online;
 volatile float dbg_loader_speed = 0.0f;    // 拨盘实测转速(底盘回传, deg/s)
 volatile float dbg_loader_cur = 0.0f;      // 拨盘实测力矩(N·m，沿用旧变量名)
 volatile float dbg_loader_cur_ref = 0.0f;  // 拨盘给定力矩(N·m，沿用旧变量名)
@@ -89,7 +94,7 @@ void ShootInit()
     friction_config.can_init_config.tx_id = 2;
     friction_l = DJIMotorInit(&friction_config);
 
-    friction_config.can_init_config.tx_id = 3;  // 右摩擦轮,改txid和方向就行
+    friction_config.can_init_config.tx_id = 1;  // 右摩擦轮
     friction_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL;
     friction_r = DJIMotorInit(&friction_config);
 
@@ -224,6 +229,10 @@ void ShootTask()
     dbg_fric_r_cur = (float)friction_r->measure.real_current;
     dbg_fric_l_out = friction_l->motor_controller.current_PID.Output;
     dbg_fric_r_out = friction_r->motor_controller.current_PID.Output;
+    dbg_fric_l_rx_tick = friction_l->feed_cnt;
+    dbg_fric_r_rx_tick = friction_r->feed_cnt;
+    dbg_fric_l_online = friction_l->motor_can_instance->rx_len == 8 && DaemonIsOnline(friction_l->daemon);
+    dbg_fric_r_online = friction_r->motor_can_instance->rx_len == 8 && DaemonIsOnline(friction_r->daemon);
     dbg_loader_speed = shoot_feedback_data.loader_speed;
     dbg_loader_cur = shoot_feedback_data.loader_current;
     dbg_loader_cur_ref = shoot_feedback_data.loader_current_ref;

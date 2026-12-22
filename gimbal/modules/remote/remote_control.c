@@ -267,6 +267,9 @@ uint8_t RemoteControlRead(RC_ctrl_t *frame)
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     *frame = rc_ctrl[TEMP];
+    // 鼠标是增量，同一帧只消费一次。
+    if (remote_data_init_flag)
+        rc_ctrl[TEMP].mouse.x = rc_ctrl[TEMP].mouse.y = 0;
     const uint8_t valid = RemoteControlIsOnline() && !rc_loss_pending;
     rc_loss_pending = 0;
     __set_PRIMASK(mask);
@@ -278,7 +281,7 @@ uint8_t RemoteControlIsOnline()
     if (rc_init_flag)
         return rc_received && DaemonIsOnline(rc_daemon_instance);
     if (remote_data_init_flag)
-        return DaemonIsOnline(remote_data_daemon_instance);
+        return rc_received && DaemonIsOnline(remote_data_daemon_instance);
     return 0;
 }
 
@@ -367,7 +370,7 @@ uint8_t RemoteDataParse(const uint8_t *frame, RC_ctrl_t *out)
     if (f.sof_1 != REMOTE_DATA_SOF_1 || f.sof_2 != REMOTE_DATA_SOF_2)
         return 0;
 
-    if (!RemoteDataVerifyCRC16(frame, REMOTE_DATA_FRAME_SIZE))
+    if (!RemoteDataVerifyCRC16(frame, REMOTE_DATA_FRAME_SIZE) || f.mode_sw == 3)
         return 0;
 
     /* 摇杆/拨轮: 11bit, 减偏移 1024, 超 ±660 置 0 */
@@ -393,8 +396,7 @@ uint8_t RemoteDataParse(const uint8_t *frame, RC_ctrl_t *out)
         out->rc.switch_left = RC_SW_DOWN;
         break;
     default:
-        out->rc.switch_left = RC_SW_UP; // 异常档位, 回退键鼠
-        break;
+        return 0;
     }
 
     if (f.fn_1 && !remote_data_last_fn_1)
@@ -433,8 +435,14 @@ uint8_t RemoteDataParse(const uint8_t *frame, RC_ctrl_t *out)
 
 static void RemoteDataRxCallback(void)
 {
+    if (!remote_data_usart_instance || remote_data_usart_instance->recv_len != REMOTE_DATA_FRAME_SIZE)
+        return;
     if (RemoteDataParse(remote_data_usart_instance->recv_buff, &rc_ctrl[TEMP]))
     {
+        // 在两次任务读取之间短暂超时或拨轮急停，也必须让任务进入停机。
+        if ((rc_received && !DaemonIsOnline(remote_data_daemon_instance)) || rc_ctrl[TEMP].rc.dial > 300)
+            rc_loss_pending = 1;
+        rc_received = 1;
         RemoteKeyProcess();
         RemoteControlUpdateMonitor(1);
         DaemonReload(remote_data_daemon_instance);
@@ -443,6 +451,8 @@ static void RemoteDataRxCallback(void)
 
 static void RemoteDataLostCallback(void *id)
 {
+    rc_loss_pending = 1;
+    rc_received = 0;
     RemoteControlUpdateMonitor(0);
     memset(rc_ctrl, 0, sizeof(rc_ctrl));
     remote_data_last_fn_1 = 0;
@@ -459,7 +469,7 @@ RC_ctrl_t *RemoteDataInit(UART_HandleTypeDef *remote_data_usart_handle)
     conf.module_callback = RemoteDataRxCallback;
     conf.usart_handle = remote_data_usart_handle;
     conf.recv_buff_size = REMOTE_DATA_FRAME_SIZE;
-    remote_data_usart_instance = USARTRegister(&conf);
+
 
     Daemon_Init_Config_s daemon_conf = {
         .reload_count = 10, // 100ms未收到数据视为离线
@@ -468,6 +478,7 @@ RC_ctrl_t *RemoteDataInit(UART_HandleTypeDef *remote_data_usart_handle)
     };
     remote_data_daemon_instance = DaemonRegister(&daemon_conf);
 
+    remote_data_usart_instance = USARTRegister(&conf);
     remote_data_init_flag = 1;
     return rc_ctrl;
 }
