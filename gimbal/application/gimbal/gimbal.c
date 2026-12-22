@@ -11,9 +11,11 @@
 
 
 static float pitch_speed_ff = 0.0f;// pitch速度前馈
-static float pitch_output_ff = 2.5f;   // pitch输出前馈(加速度前馈换算电流)
-static float pitch_speed_ff_gain = 0.0f;// pitch速度前馈增益
-static float pitch_acc_ff_gain = 0.0f; // pitch加速度前馈增益
+static float pitch_output_ff = 0.0f;   // pitch输出前馈(重力补偿+加速度前馈)
+volatile float pitch_speed_ff_gain = 1.0f;//速度前馈增益
+volatile float pitch_acc_ff_gain = 0.03f;//pitch加速度前馈增益
+/* 重力前馈 τ = M·g·L·cos(Pitch+零位偏置)，单位 N·m；可在 EmberProbe 里实时微调 */
+volatile float pitch_gravity_mgl = 1.37f;
 static float pitch_gyro_deg;
 
 static attitude_t *gimba_IMU_data; // 云台IMU数据
@@ -36,9 +38,9 @@ static BMI088Instance *bmi088; // 云台IMU
 static float LimitPitchAngle(float pitch_ref)
 {
     if (pitch_ref > PITCH_MAX_ANGLE)
-        return PITCH_MAX_ANGLE;
-    if (pitch_ref < PITCH_MIN_ANGLE)
-        return PITCH_MIN_ANGLE;
+        pitch_ref = PITCH_MAX_ANGLE;
+    else if (pitch_ref < PITCH_MIN_ANGLE)
+        pitch_ref = PITCH_MIN_ANGLE;
     return -pitch_ref;
 }
 
@@ -57,19 +59,19 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 3.0,
-                .Ki = 0,
+                .Kp = 4.0f,
+                .Ki = 0.5f,
                 .Kd = 0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
-                .IntegralLimit = 100,
+                .IntegralLimit = 20,
                 .MaxOut = 500,
             },
             .speed_PID = {
-                .Kp = 0.05, 
-                .Ki = 0.0, 
+                .Kp = 0.015f,
+                .Ki = 0.0,
                 .Kd = 0,   // 0
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
-                .IntegralLimit = 2500,
+                .IntegralLimit = 2,
                 .MaxOut = 2,
             },
             .other_angle_feedback_ptr = &gimba_IMU_data->Pitch,
@@ -137,6 +139,12 @@ void GimbalTask()
     SubGetMessage(gimbal_sub, &gimbal_cmd_recv);
     
     gimbal_cmd_recv.pitch = LimitPitchAngle(gimbal_cmd_recv.pitch);
+
+    /* 小 Pitch 前馈：速度前馈加在速度环参考(deg/s)；力矩前馈=重力补偿+加速度前馈 */
+    pitch_speed_ff = pitch_speed_ff_gain * gimbal_cmd_recv.pitch_vel;
+    const float pitch_rad = (gimba_IMU_data->Pitch + PITCH_LEVEL_OFFSET_DEG) * DEGREE_2_RAD;
+    pitch_output_ff = pitch_gravity_mgl * cosf(pitch_rad) + pitch_acc_ff_gain * gimbal_cmd_recv.pitch_acc;
+
     yaw_cmd_send.yaw_ref = gimbal_cmd_recv.yaw;
     yaw_cmd_send.yaw_angle = gimba_IMU_data->YawTotalAngle;
     yaw_cmd_send.yaw_gyro = gimba_IMU_data->Gyro[2];
@@ -157,7 +165,6 @@ void GimbalTask()
     // 使用陀螺仪的反馈，视觉模式采用
     case GIMBAL_GYRO_MODE: 
         // 后续只保留此模式
-      
         DMMotorSetMode(DM_CMD_MOTOR_MODE, big_pitch_motor);
         DMMotorEnable(big_pitch_motor);
         DMMotorSetRef(small_pitch_motor, gimbal_cmd_recv.pitch);
@@ -167,6 +174,7 @@ void GimbalTask()
         break;
     
     case GIMBAL_FOLD_MODE: 
+    
         DMMotorSetMode(DM_CMD_MOTOR_MODE, big_pitch_motor);
         DMMotorEnable(big_pitch_motor);
         DMMotorSetRef(small_pitch_motor, 0.0f); 
@@ -212,5 +220,6 @@ void GimbalTask()
     PubPushMessage(gimbal_pub, (void *)&gimbal_feedback_data);
     ref = -gimbal_cmd_recv.pitch;
 
+   
 }
 
