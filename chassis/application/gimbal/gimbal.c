@@ -14,8 +14,8 @@ float debug_yaw_now=0.0f;
 
 static float yaw_speed_ff = 0.0f;// yaw速度前馈(deg/s,视觉下发)
 static float yaw_output_ff = 0.0f;   // yaw输出前馈(加速度前馈换算电流)
-static float yaw_speed_ff_gain = 0.0f;// yaw速度前馈增益
-static float yaw_acc_ff_gain = 0.0f; // yaw加速度前馈增益
+volatile float yaw_speed_ff_gain =1.0f;// yaw速度前馈增益(与 pitch 同款)
+volatile float yaw_acc_ff_gain =0.03f;// yaw加速度前馈增益(与 pitch 同款)
 static float yaw_gyro_deg;
 static float motor_angle=0.0f;
 
@@ -43,22 +43,22 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 3, 
-                .Ki = 0,
+                .Kp = 5.0f,
+                .Ki = 0.0,
                 .Kd = 0.0,
-                .DeadBand = 0.1,
+                .DeadBand = 0.0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                 .IntegralLimit = 100,
 
                 .MaxOut = 500,
             },
             .speed_PID = {
-                .Kp = 0.1, // 0.5
+                .Kp = 0.03f, // 0.015 → 0.03
                 .Ki = 0, 
                 .Kd = 0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 3000,
-                .MaxOut = 1.5,
+                .IntegralLimit = 2,
+                .MaxOut = 1.5, // Yaw 软件限矩 1.5 N·m
             },
             .other_angle_feedback_ptr = &yaw_cmd_recv.yaw_angle,
             // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
@@ -145,8 +145,6 @@ void GimbalTask()
     debug_yaw_ref=yaw_cmd_recv.yaw_ref;
     debug_yaw_now=yaw_cmd_recv.yaw_angle;
     motor_angle=yaw_motor->measure.position;
-    
-    
 }
 
 
