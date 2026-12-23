@@ -51,7 +51,7 @@ SwA 上拨、遥控失联或 SBUS 报告丢帧 / 失控都会锁定停机。停�
 
 ## 图传联调
 
-默认 `gimbal/application/cmd/robot_cmd.h` 的 `REMOTE_SRC_VIDEO_LINK` 为 0，使用 USART3 SBUS。改为 1 后重新构建云台板，使用 USART6（PG9 RX，921600 8N1）。两路输入编译时二选一。图传模式保留运动与视觉跟踪，禁用发射。图传三档均使用 IMU 闭环，会驱动大 Pitch 展开，联调前留出行程。
+默认 `gimbal/application/cmd/robot_cmd.h` 的 `REMOTE_SRC_VIDEO_LINK` 为 0，使用 USART3 SBUS。改为 1 后重新构建云台板，使用 USART6（PG9 RX，921600 8N1）。两路输入编译时二选一。图传模式支持运动和视觉跟踪。C 档键鼠保留 G 发射许可；退出 C 档、急停或失联即撤销许可。N/S 档保持发射关闭。图传三档均使用 IMU 闭环，会驱动大 Pitch 展开，联调前留出行程。
 
 | mode_sw | 输入 | 底盘平移 |
 | --- | --- | --- |

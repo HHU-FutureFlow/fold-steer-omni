@@ -29,7 +29,7 @@
 
 /* 机器人重要参数定义,注意根据不同机器人进行修改,浮点数需要以.0或f结尾,无符号以u结尾 */
 // 云台参数
-#define YAW_FORWARD_DEG (-130.432696f) // 车头对齐时电机机械角 -2.27648 rad
+#define YAW_FORWARD_DEG (-130.432696f) // 仅用于对齐车头方向，不能用作收起时的停靠角
 // 发射参数
 #define ONE_BULLET_DELTA_ANGLE 36    // 发射一发弹丸拨盘转动的距离,由机械设计图纸给出
 #define REDUCTION_RATIO_LOADER 1.0f // 按达妙电机输出轴计算
@@ -149,17 +149,13 @@ typedef struct
 // cmd发布的底盘控制数据,由chassis订阅
 typedef struct
 {
-    // 控制部分
-    float vx;           // 前进方向速度
-    float vy;           // 横移方向速度
-    float wz;           // 旋转速度
-    float offset_angle; // 底盘和归中位置的夹角
+    float vx;
+    float vy;
+    float wz;
+    float offset_angle;
     chassis_mode_e chassis_mode;
     int chassis_speed_buff;
-    uint8_t cap_discharge; // 仅键鼠按住 Shift 时允许超电辅助，松开仍允许充电
-    // UI部分
-    //  ...
-
+    uint8_t cap_discharge;
 } Chassis_Ctrl_Cmd_s;
 
 // cmd发布的云台控制数据,由gimbal订阅

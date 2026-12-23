@@ -38,8 +38,8 @@ void GimbalInit()
     Motor_Init_Config_s yaw_config = {
         .can_init_config = {
             .can_handle = &hcan2,
-            .tx_id = 0x03,
-            .rx_id = 0x02,
+            .tx_id = 0x003,
+            .rx_id = 0x002,
         },
         .controller_param_init_config = {
             .angle_PID = {

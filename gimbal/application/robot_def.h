@@ -36,7 +36,7 @@
 #define PITCH_GYRO_AXIS 0
 _Static_assert(PITCH_GYRO_AXIS >= 0 && PITCH_GYRO_AXIS < 3, "pitch gyro axis");
 #define PITCH_MAX_ANGLE (25.6f)           // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
-#define PITCH_MIN_ANGLE (-10.56f)
+#define PITCH_MIN_ANGLE (-20.56f)
 // 发射参数
 #define ONE_BULLET_DELTA_ANGLE 36    // 发射一发弹丸拨盘转动的距离,由机械设计图纸给出
 #define REDUCTION_RATIO_LOADER 1.0f // 按达妙电机输出轴计算

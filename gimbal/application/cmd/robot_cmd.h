@@ -6,7 +6,7 @@
  *   1 = 图传链路数据帧(huart6 921600 8N1, VT13/VT03, 含遥控器+键鼠)
  */
 #ifndef REMOTE_SRC_VIDEO_LINK
-#define REMOTE_SRC_VIDEO_LINK 0
+#define REMOTE_SRC_VIDEO_LINK 1
 #endif
 
 /**

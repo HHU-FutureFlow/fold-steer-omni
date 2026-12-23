@@ -167,6 +167,7 @@ application/chassis/chassis_feedforward.c \
 application/chassis/chassis_swerve.c \
 application/chassis/steering.c \
 application/chassis/swerve_power.c \
+application/shoot/dm4340.c \
 application/shoot/shoot.c \
 application/robot.c
 
@@ -331,6 +332,9 @@ vpath %.c $(sort $(dir $(C_SOURCES)))
 # list of ASM program objects
 OBJECTS += $(addprefix $(BUILD_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
+
+# Windows 文件名忽略大小写，禁止隐式 .S -> .s 规则覆盖汇编源文件。
+$(ASM_SOURCES): ;
 
 $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR) 
 	@$(CC) -c $(CFLAGS) -Wa,-a,-ad,-alms=$(BUILD_DIR)/$(notdir $(<:.c=.lst)) $< -o $@
