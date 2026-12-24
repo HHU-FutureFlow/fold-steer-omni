@@ -93,9 +93,14 @@ int main(void)
     assert(chassis_cmd_send.vx==0 && chassis_cmd_send.vy>0 && chassis_cmd_send.chassis_mode==CHASSIS_NO_FOLLOW);
     assert(gimbal_cmd_send.gimbal_mode==GIMBAL_GYRO_MODE && gimbal_cmd_send.yaw==1);
     RobotCMDTask(); assert(gimbal_cmd_send.yaw==1);
+    // A fresh G press in C mode grants permission; leaving C cancels it.
+    frame(0,0,0,0,1<<Key_G,0); tick();
+    assert(keyboard_shoot_allowed);
+    frame(0,0,0,0,0,0); tick();
     sp.mode=2; sp.yaw=0.5f;
     frame(1,0,0,0,0,0); tick();
     assert(mode==1 && chassis_cmd_send.vy==0 && gimbal_cmd_send.yaw>28);
+    assert(!keyboard_shoot_allowed && !video_keyboard_active);
     frame(2,0,0,0,0,4); tick();
     assert(!mode && chassis_cmd_send.chassis_mode==CHASSIS_ROTATE);
     frame(2,0,400,0,0,0); RemoteDataRxCallback();
@@ -112,3 +117,4 @@ int main(void)
     tick(); assert(chassis_cmd_send.chassis_mode==CHASSIS_NO_FOLLOW);
     puts("video link tests passed");
 }
+

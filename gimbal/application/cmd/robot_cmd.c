@@ -92,6 +92,9 @@ BMI088Instance *bmi088_test; // 云台IMU
 BMI088_Data_t bmi088_data;
 static uint8_t keyboard_shoot_allowed;
 static uint8_t keyboard_shoot_last_key_count;
+#if REMOTE_SRC_VIDEO_LINK
+static uint8_t video_keyboard_active;
+#endif
 volatile uint8_t keyboard_shoot_fire_active;
 
 void RobotCMDInit()
@@ -205,7 +208,9 @@ static void RemoteControlSet(const RC_ctrl_t *input)
     gimbal_cmd_send.gimbal_mode = swc == -1 ? GIMBAL_FOLD_MODE : GIMBAL_GYRO_MODE;
     chassis_cmd_send.chassis_mode = swc == 1 ? CHASSIS_NO_FOLLOW : CHASSIS_FOLLOW_GIMBAL_YAW;
     if (input->rc.sw[RC_SBUS_SW_SWB] == -1)
+    {
         chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+    }
 
     ApplySticks(ch);
 
@@ -242,7 +247,7 @@ static void MouseKeySet(const RC_ctrl_t *input)
         gimbal_cmd_send.gimbal_mode = GIMBAL_FOLD_MODE;
     }
 #endif
-    gimbal_cmd_send.yaw += (float)input->mouse.x / 660 * 10; // 系数待测
+    gimbal_cmd_send.yaw -= (float)input->mouse.x / 660 * 10; // 系数待测
     gimbal_cmd_send.pitch += (float)input->mouse.y / 660 * 10;
 
     switch (input->key_count[KEY_PRESS][Key_Z] % 3) // Z键设置弹速
@@ -275,10 +280,14 @@ static void MouseKeySet(const RC_ctrl_t *input)
     switch (input->key_count[KEY_PRESS][Key_R] % 2) // R键开关弹舱
     {
     case 0:
-        shoot_cmd_send.lid_mode = LID_OPEN;
+   
+        gimbal_cmd_send.gimbal_mode =    GIMBAL_GYRO_MODE;
+        chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+
         break;
     default:
-        shoot_cmd_send.lid_mode = LID_CLOSE;
+                gimbal_cmd_send.gimbal_mode =    GIMBAL_GYRO_MODE;
+        chassis_cmd_send.chassis_mode = CHASSIS_NO_FOLLOW;
         break;
     }
     switch (input->key_count[KEY_PRESS][Key_F] % 2) // F键开关摩擦轮
@@ -313,13 +322,19 @@ static void MouseKeySet(const RC_ctrl_t *input)
     if (chassis_cmd_send.cap_discharge)
         keyboard_speed *= KEYBOARD_SHIFT_SPEED_SCALE;
 
-    chassis_cmd_send.vx = input->key[KEY_PRESS].d * keyboard_speed -
-                          input->key[KEY_PRESS].a * keyboard_speed;
-    chassis_cmd_send.vy = input->key[KEY_PRESS].w * keyboard_speed -
-                          input->key[KEY_PRESS].s * keyboard_speed;
+    chassis_cmd_send.vx = input->key[KEY_PRESS].a * keyboard_speed -
+                          input->key[KEY_PRESS].d * keyboard_speed;
+    chassis_cmd_send.vy = input->key[KEY_PRESS].s * keyboard_speed -
+                          input->key[KEY_PRESS].w * keyboard_speed;
 
     if (key_count != keyboard_shoot_last_key_count)
-        keyboard_shoot_allowed = !keyboard_shoot_allowed;
+    {
+#if REMOTE_SRC_VIDEO_LINK
+        // 解锁时必须先松开鼠标左键，避免解锁即启动拨盘。
+        if (keyboard_shoot_allowed || !input->mouse.press_l)
+#endif
+            keyboard_shoot_allowed = !keyboard_shoot_allowed;
+    }
     keyboard_shoot_last_key_count = key_count;
 
     keyboard_shoot_fire_active = 0;
@@ -438,6 +453,10 @@ static void StopOutputs(void)
     shoot_cmd_send.friction_mode = FRICTION_OFF;
     shoot_cmd_send.load_mode = LOAD_STOP;
     keyboard_shoot_fire_active = 0;
+#if REMOTE_SRC_VIDEO_LINK
+    video_keyboard_active = 0;
+    keyboard_shoot_allowed = 0;
+#endif
     swd_released = 0;
 }
 
@@ -573,14 +592,28 @@ void RobotCMDTask()
             ApplySticks(sticks);
         }
         else if (switch_is_up(input.rc.switch_left))
+        {
+            // 进入 C 档重新建立许可，旧计数和按住的左键不能恢复发射。
+            if (!video_keyboard_active)
+            {
+                keyboard_shoot_allowed = 0;
+                keyboard_shoot_last_key_count = input.key_count[KEY_PRESS][Key_G];
+                video_keyboard_active = 1;
+            }
             MouseKeySet(&input);
+        }
         else
             VisionAimSet();
 
-        // 图传联调仅允许运动，禁止键鼠和视觉发射。
-        shoot_cmd_send = (Shoot_Ctrl_Cmd_s){.shoot_mode = SHOOT_OFF,
-            .friction_mode = FRICTION_OFF, .load_mode = LOAD_STOP};
-        keyboard_shoot_fire_active = 0;
+        // 发射许可仅在 C 档有效，离开 C 档立即撤销。
+        if (!switch_is_up(input.rc.switch_left))
+        {
+            video_keyboard_active = 0;
+            keyboard_shoot_allowed = 0;
+            shoot_cmd_send = (Shoot_Ctrl_Cmd_s){.shoot_mode = SHOOT_OFF,
+                .friction_mode = FRICTION_OFF, .load_mode = LOAD_STOP};
+            keyboard_shoot_fire_active = 0;
+        }
 #else
         if (input.rc.sw[RC_SBUS_SW_SWA] == -1)
         {
