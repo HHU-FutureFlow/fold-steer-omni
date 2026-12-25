@@ -14,8 +14,8 @@ float debug_yaw_now=0.0f;
 
 static float yaw_speed_ff = 0.0f;// yaw速度前馈(deg/s,视觉下发)
 static float yaw_output_ff = 0.0f;   // yaw输出前馈(加速度前馈换算电流)
-volatile float yaw_speed_ff_gain =1.0f;// yaw速度前馈增益(与 pitch 同款)
-volatile float yaw_acc_ff_gain =0.03f;// yaw加速度前馈增益(与 pitch 同款)
+volatile float yaw_speed_ff_gain =1.0f;// yaw速度前馈增益(先PID, 高频再补前馈)
+volatile float yaw_acc_ff_gain =0.06f;// yaw加速度前馈增益(峰值超调回退)
 static float yaw_gyro_deg;
 static float motor_angle=0.0f;
 
@@ -43,22 +43,22 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 5.0f,
-                .Ki = 0.0,
-                .Kd = 0.0,
+                .Kp = 7.0f,
+                .Ki = 0.05f,
+                .Kd = 0,
                 .DeadBand = 0.0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 100,
+                .IntegralLimit = 20,
 
                 .MaxOut = 500,
             },
             .speed_PID = {
-                .Kp = 0.03f, // 0.015 → 0.03
-                .Ki = 0, 
+                .Kp = 0.03f,
+                .Ki = 0.0f, 
                 .Kd = 0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
                 .IntegralLimit = 2,
-                .MaxOut = 1.5, // Yaw 软件限矩 1.5 N·m
+                .MaxOut = 3.5, // Yaw 软件限矩 2.5 N·m(高频跟踪调参)
             },
             .other_angle_feedback_ptr = &yaw_cmd_recv.yaw_angle,
             // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
@@ -122,6 +122,16 @@ void GimbalTask()
     yaw_cmd_recv = *(Yaw_Ctrl_Cmd_s *)CANCommGet(yaw_can_comm);
     yaw_gyro_deg = yaw_cmd_recv.yaw_gyro * RAD_2_DEGREE;
 
+    /* 视觉绝对 yaw 目标在 [-180,180] 内周期回绕，而 YawTotalAngle 是连续累计角。
+     * 若直接把回绕后的目标与连续反馈相减，±180° 处会产生 360° 跳变，P 会驱动
+     * Yaw 多转整圈（套圈）。这里把目标平移到离当前连续角最近的等价角。 */
+    float yaw_ref_unwrapped = yaw_cmd_recv.yaw_ref;
+    const float yaw_angle_now = yaw_cmd_recv.yaw_angle;
+    while (yaw_ref_unwrapped - yaw_angle_now > 180.0f)
+        yaw_ref_unwrapped -= 360.0f;
+    while (yaw_ref_unwrapped - yaw_angle_now < -180.0f)
+        yaw_ref_unwrapped += 360.0f;
+
     if ( !yaw_cmd_recv.enable || yaw_cmd_recv.mode == GIMBAL_ZERO_FORCE )
     {
         DMMotorStop(yaw_motor);
@@ -132,7 +142,7 @@ void GimbalTask()
         yaw_output_ff = yaw_acc_ff_gain * yaw_cmd_recv.yaw_acc;
         DMMotorEnable(yaw_motor);
         DMMotorSetMode(DM_CMD_MOTOR_MODE, yaw_motor);
-        DMMotorSetRef(yaw_motor, yaw_cmd_recv.yaw_ref);
+        DMMotorSetRef(yaw_motor, yaw_ref_unwrapped);
     }
 
     motor_angle = yaw_motor->measure.position;
@@ -144,7 +154,7 @@ void GimbalTask()
 
 
         
-    debug_yaw_ref=yaw_cmd_recv.yaw_ref;
+    debug_yaw_ref=yaw_ref_unwrapped;
     debug_yaw_now=yaw_cmd_recv.yaw_angle;
     
     

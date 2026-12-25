@@ -36,6 +36,9 @@
  * 而 R(2,0) 取反(视觉 pitch 反号), 与 tx.pitch = SP_FB_PITCH_SIGN * rel_pitch 保持一致。
  * 置 0 则恢复 q_rel 原样直传(此前视觉 pitch 反向漂的状态) */
 #define SP_FB_QUAT_PITCH_FLIP (1)
+/* 0: 直接上传绝对姿态 INS.q/INS.Yaw/INS.Pitch(与本地角度环同零位)
+ * 1: 旧版相对上电初角 q_rel = q0^-1 * INS.q(仅用于对比/回退) */
+#define SP_FB_USE_REL_ZERO_QUAT (0)
 
 /* ============================ CRC16(与视觉端一致) ============================ */
 /* CRC16/MODBUS 查表法: init=0xffff, 字节流小端存放, 计算范围不含 crc16 字段 */
@@ -102,9 +105,8 @@ void SPProtocolSend(void)
     tx.head[1] = 'P';
     tx.mode = sp_send_mode;
 
-    /* 四元数零位锚定: 上传相对上电零位的 q_rel = q0^-1 * q,
-     * 消除上电初始姿态固定偏角(INS 初始 Yaw=0, 但 Pitch/Roll 由重力对齐可能非零).
-     * 仅修正上传数据, 不影响电机控制闭环(gimbal.c 仍用 INS.q 绝对姿态) */
+#if SP_FB_USE_REL_ZERO_QUAT
+    /* 旧版: 上传相对上电零位的 q_rel = q0^-1 * q(仅用于对比/回退) */
     {
         float q0[4];
         float q0i[4];
@@ -134,6 +136,21 @@ void SPProtocolSend(void)
         tx.yaw = SP_FB_YAW_SIGN * rel_yaw * 0.01745329252f;
         tx.pitch = SP_FB_PITCH_SIGN * rel_pitch * 0.01745329252f;
     }
+#else
+    /* 绝对姿态: 直接上传 INS.q/INS.Yaw/INS.Pitch, 与本地角度环同零位.
+     * 上电 Yaw 仍为开机航向 0(不是地磁北); SP_FB_PITCH_SIGN/QUAT_PITCH_FLIP 保持不变. */
+    tx.q[0] = INS.q[0];
+#if SP_FB_QUAT_PITCH_FLIP
+    tx.q[1] = -INS.q[1];
+    tx.q[2] = -INS.q[2];
+#else
+    tx.q[1] = INS.q[1];
+    tx.q[2] = INS.q[2];
+#endif
+    tx.q[3] = INS.q[3];
+    tx.yaw = SP_FB_YAW_SIGN * INS.Yaw * 0.01745329252f;
+    tx.pitch = SP_FB_PITCH_SIGN * INS.Pitch * 0.01745329252f;
+#endif
     tx.yaw_vel = SP_FB_YAW_SIGN * INS.Gyro[2];
     /* pitch 角速度: 与本地 pitch 速度环同轴同源(Gyro[0]), 原实现取 Gyro[1] 是取错了轴 */
     tx.pitch_vel = SP_FB_PITCH_VEL_SIGN * INS.Gyro[0];
