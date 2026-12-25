@@ -15,7 +15,7 @@ static float pitch_output_ff = 0.0f;   // pitch输出前馈(重力补偿+加速�
 volatile float pitch_speed_ff_gain = 1.0f;//速度前馈增益
 volatile float pitch_acc_ff_gain = 0.03f;//pitch加速度前馈增益
 /* 重力前馈 τ = M·g·L·cos(Pitch+零位偏置)，单位 N·m；可在 EmberProbe 里实时微调 */
-volatile float pitch_gravity_mgl = 1.37f;
+volatile float pitch_gravity_mgl = 1.10f;
 static float pitch_gyro_deg;
 
 static attitude_t *gimba_IMU_data; // 云台IMU数据
@@ -60,15 +60,15 @@ void GimbalInit()
         .controller_param_init_config = {
             .angle_PID = {
                 .Kp = 4.0f,
-                .Ki = 0.5f,
+                .Ki = 0.0f,
                 .Kd = 0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
-                .IntegralLimit = 20,
+                .IntegralLimit = 5,
                 .MaxOut = 500,
             },
             .speed_PID = {
                 .Kp = 0.015f,
-                .Ki = 0.0,
+                .Ki = 0.0,  
                 .Kd = 0,   // 0
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
                 .IntegralLimit = 2,
