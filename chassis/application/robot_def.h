@@ -98,6 +98,7 @@ typedef enum
     CHASSIS_ROTATE,            // 小陀螺模式
     CHASSIS_NO_FOLLOW,         // 不跟随，允许全向平移
     CHASSIS_FOLLOW_GIMBAL_YAW, // 跟随模式，底盘叠加角度环控制
+    CHASSIS_FOLD_TRANSLATE,    // 折叠期间按云台坐标系平移
 } chassis_mode_e;
 
 // 云台模式设置

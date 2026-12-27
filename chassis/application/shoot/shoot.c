@@ -25,11 +25,11 @@ void ShootInit(void)
 
     // DM4340 驱动直接使用输出轴 rad/s 和 N·m。
     PID_Init_Config_s speed_cfg = {
-        .Kp = 1.0f,
+        .Kp = 1.3f,
         .Ki = 0.1f,
         .Improve = PID_Integral_Limit,
         .IntegralLimit = 0.3f,
-        .MaxOut = 3.0f,
+        .MaxOut = 5.0f,
     };
     PIDInit(&speed_pid, &speed_cfg);
 

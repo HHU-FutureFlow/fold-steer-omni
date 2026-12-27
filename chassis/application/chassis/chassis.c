@@ -267,7 +267,7 @@ void ChassisTask()
         chassis_stop_debug.received_mode = cmd->chassis_mode;
         if (cmd->chassis_mode == CHASSIS_ZERO_FORCE)
             stop_reason |= CHASSIS_STOP_ZERO_COMMAND;
-        else if (cmd->chassis_mode < CHASSIS_ROTATE || cmd->chassis_mode > CHASSIS_FOLLOW_GIMBAL_YAW)
+        else if (cmd->chassis_mode < CHASSIS_ROTATE || cmd->chassis_mode > CHASSIS_FOLD_TRANSLATE)
             stop_reason |= CHASSIS_STOP_INVALID_MODE;
         if (!isfinite(cmd->vx) || !isfinite(cmd->vy) || !isfinite(cmd->offset_angle))
             stop_reason |= CHASSIS_STOP_INVALID_VALUE;
@@ -315,13 +315,21 @@ void ChassisTask()
         // 沿用原舵轮底盘的方向约定，按 W 沿 X 轴负方向运动，按 D 沿 Y 轴正方向运动。
         Steering_In_s input = {.vx = -cmd->vy, .vy = cmd->vx,
                                .spin_mode = cmd->chassis_mode == CHASSIS_ROTATE};
-        float spin = Steering_SpinRateForRotorRpm(3600.0f) * RAD_2_DEGREE;
+        float spin = Steering_SpinRateForRotorRpm(2075.27f) * RAD_2_DEGREE;
         float wz = 0;
         if (cmd->chassis_mode == CHASSIS_ROTATE) wz = spin;
         if (cmd->chassis_mode == CHASSIS_FOLLOW_GIMBAL_YAW)
             wz = fmaxf(-spin, fminf(spin, -1.5f * cmd->offset_angle * fabsf(cmd->offset_angle)));
         chassis_spin_target_deg_s = wz;
-        chassis_spin_planned_deg_s = ChassisSpinPlan(wz);
+        if (cmd->chassis_mode == CHASSIS_FOLD_TRANSLATE)
+        {
+            // 清掉先前小陀螺或跟随的残余角速度，保持纯平移解算。
+            if (chassis_spin_planned_deg_s != 0.0f)
+                ChassisSpinPlanInit();
+            chassis_spin_planned_deg_s = 0.0f;
+        }
+        else
+            chassis_spin_planned_deg_s = ChassisSpinPlan(wz);
         input.w = chassis_spin_planned_deg_s * DEGREE_2_RAD;
         Steering_RampTranslation(&input, &previous, dt);
         previous = input;

@@ -87,7 +87,7 @@ static uint8_t SPCheckCRC16(const uint8_t *data, uint32_t len)
 }
 
 /* ============================ 发送(GimbalToVision) ============================ */
-static uint8_t sp_send_mode = 0;       // 上报模式
+static volatile uint8_t sp_send_mode = 0; // CMD 任务写，INS 任务读取并上报
 static float sp_bullet_speed = 15.0f;  // 弹速 m/s
 static uint16_t sp_bullet_count = 0;   // 累计发弹数
 
