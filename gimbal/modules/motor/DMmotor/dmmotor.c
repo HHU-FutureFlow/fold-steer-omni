@@ -69,6 +69,7 @@ DMMotorInstance *DMMotorInit(Motor_Init_Config_s *config)
     memset(motor, 0, sizeof(DMMotorInstance));
     
     motor->motor_settings = config->controller_setting_init_config;
+    DMMotorSetPositionEffort(motor, DM_POSITION_KP_DEFAULT, DM_POSITION_KD_DEFAULT, DM_POSITION_TORQUE_FF_DEFAULT);
     PIDInit(&motor->current_PID, &config->controller_param_init_config.current_PID);
     PIDInit(&motor->speed_PID, &config->controller_param_init_config.speed_PID);
     PIDInit(&motor->angle_PID, &config->controller_param_init_config.angle_PID);
@@ -98,6 +99,14 @@ DMMotorInstance *DMMotorInit(Motor_Init_Config_s *config)
 void DMMotorSetRef(DMMotorInstance *motor, float ref)
 {
     motor->pid_ref = ref;
+}
+
+void DMMotorSetPositionEffort(DMMotorInstance *motor, uint16_t kp_code, uint16_t kd_code, float torque_ff)
+{
+    motor->position_kp_code = kp_code > 4095U ? 4095U : kp_code;
+    motor->position_kd_code = kd_code > 4095U ? 4095U : kd_code;
+    LIMIT_MIN_MAX(torque_ff, DM_T_MIN, DM_T_MAX);
+    motor->position_torque_ff = torque_ff;
 }
 
 void DMMotorEnable(DMMotorInstance *motor)
@@ -132,10 +141,14 @@ void DMMotorTask(void const *argument)
     while (1)
     {
 
-        if(motor->ctrl_mode == IMU_POSITION_MODE)
-        {
-
+        // 模式和目标成对读取，避免切换时将 IMU 的度数作为 MIT 弧度发送。
+        const uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        const int mode = motor->ctrl_mode;
         float ref = motor->pid_ref;
+        __set_PRIMASK(mask);
+        if(mode == IMU_POSITION_MODE)
+        {
         float measure;
         float torque_ref = ref;
 
@@ -195,18 +208,16 @@ void DMMotorTask(void const *argument)
         if(motor->stop_flag == MOTOR_STOP)
             motor_send_mailbox.torque_des = float_to_uint(0, DM_T_MIN, DM_T_MAX, 12);
     }
-    else if(motor->ctrl_mode == Motor_POSITION_MODE)
+    else if(mode == Motor_POSITION_MODE)
     {
-        float ref = motor->pid_ref;
-        float set = ref;
-        float target_pos = set;
+        float target_pos = ref;
         LIMIT_MIN_MAX(target_pos, DM_P_MIN, DM_P_MAX);
 
         motor_send_mailbox.position_des = float_to_uint(target_pos, DM_P_MIN, DM_P_MAX, 16);
         motor_send_mailbox.velocity_des = float_to_uint(0.0f, DM_V_MIN, DM_V_MAX, 12);
-        motor_send_mailbox.torque_des   = float_to_uint(1.0f, DM_T_MIN, DM_T_MAX, 12); // 前馈力矩=0
-        motor_send_mailbox.Kp = 8.0f;   // 位置刚度
-        motor_send_mailbox.Kd = 1.0f;    // 阻尼，别写0
+        motor_send_mailbox.torque_des = float_to_uint(motor->position_torque_ff, DM_T_MIN, DM_T_MAX, 12);
+        motor_send_mailbox.Kp = motor->position_kp_code;
+        motor_send_mailbox.Kd = motor->position_kd_code;
 
         if (motor->stop_flag == MOTOR_STOP)
         {

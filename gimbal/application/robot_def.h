@@ -35,8 +35,8 @@
 #define PITCH_LEVEL_OFFSET_DEG 0.0f
 #define PITCH_GYRO_AXIS 0
 _Static_assert(PITCH_GYRO_AXIS >= 0 && PITCH_GYRO_AXIS < 3, "pitch gyro axis");
-#define PITCH_MAX_ANGLE (25.6f)           // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
-#define PITCH_MIN_ANGLE (-20.56f)
+#define PITCH_MAX_ANGLE (35.6f)           // 云台竖直方向最大角度 (注意反馈如果是陀螺仪，则填写陀螺仪的角度)
+#define PITCH_MIN_ANGLE (-30.56f)
 // 发射参数
 #define ONE_BULLET_DELTA_ANGLE 36    // 发射一发弹丸拨盘转动的距离,由机械设计图纸给出
 #define REDUCTION_RATIO_LOADER 1.0f // 按达妙电机输出轴计算
@@ -103,6 +103,7 @@ typedef enum
     CHASSIS_ROTATE,            // 小陀螺模式
     CHASSIS_NO_FOLLOW,         // 不跟随，允许全向平移
     CHASSIS_FOLLOW_GIMBAL_YAW, // 跟随模式，底盘叠加角度环控制
+    CHASSIS_FOLD_TRANSLATE,    // 折叠期间按云台坐标系平移
 } chassis_mode_e;
 
 // 云台模式设置
@@ -237,7 +238,7 @@ typedef struct
     attitude_t gimbal_imu_data;
     float yaw_motor_single_round_angle;
     float pitch_motor_single_round_angle;
-    uint8_t yaw_online, working, fold_state, fold_fault;
+    uint8_t yaw_online, pitch_deploying, fold_state, fold_fault;
 } Gimbal_Upload_Data_s;
 
 typedef struct

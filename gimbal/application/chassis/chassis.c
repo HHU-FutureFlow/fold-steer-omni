@@ -238,6 +238,7 @@ void ChassisTask()
 
     switch (chassis_cmd_recv.chassis_mode)
     {
+    case CHASSIS_FOLD_TRANSLATE:
     case CHASSIS_NO_FOLLOW:
         chassis_cmd_recv.wz = 0;
         break;

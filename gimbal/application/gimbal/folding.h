@@ -1,39 +1,44 @@
-// #pragma once
-// #include <stdint.h>
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
 
-// // 沿用原舵轮机构的电机绝对机械角，单位为 rad。
-// #define BIG_MIN_RAD    (-4.00f)
-// #define BIG_MAX_RAD    (-1.21f)
-// #define BIG_STOW_RAD   (-3.90f)
-// #define BIG_OPEN_RAD   (-1.25f)
-// #define SMALL_MIN_RAD  0.83f
-// #define SMALL_MAX_RAD  2.91f
-// #define SMALL_STOW_RAD 1.044f
+// 两个角度均相对本次展开起点，按小轴编码器正方向计算。
+#define SMALL_DEPLOY_MECHANICAL_LIFT_DEG 50.0f
+#define SMALL_DEPLOY_RELEASE_DEG 45.0f
+#define PITCH_ENCODER_PERIOD_RAD 6.28318530718f
+#define PITCH_STOW_MARGIN_RAD 0.02f
+#define PITCH_SETTLED_RATE_RAD_S 0.20f
+#define BIG_DEPLOY_FINISH_TOL_RAD 0.05f
+#define BIG_DEPLOY_STABLE_MS 150U
 
-// typedef enum { FOLD_IDLE, FOLD_OPEN, FOLD_CLOSE } FoldRequest;
-// typedef enum {
-//     FOLD_DISABLED, FOLD_STARTING, FOLD_HOLDING, FOLD_DEPLOYING,
-//     FOLD_SETTLING, FOLD_WORKING, FOLD_YAW_ALIGNING, FOLD_YAW_READY,
-//     FOLD_STOWING, FOLD_STOWED, FOLD_FAULT
-// } FoldPhase;
-// typedef enum {
-//     FOLD_OK, FOLD_UNCALIBRATED, FOLD_AXIS_LOST, FOLD_IMU_LOST,
-//     FOLD_YAW_LOST, FOLD_TIMEOUT, FOLD_LIMIT, FOLD_INVALID
-// } FoldFault;
+float PitchEncoderTurnOffset(float raw_angle, float travel_center);
+float PitchLiftAssist(float error_rad, float taper_rad, float max_torque);
+bool PitchStowSettled(float error_rad, float rate_rad_s, float tolerance_rad);
 
-// typedef struct {
-//     uint32_t ms;
-//     uint8_t enabled, request, pair_ready, imu_valid, yaw_online, parked, motor_fault;
-//     uint16_t ack;
-//     float big, small, big_rate, small_rate, pitch, pitch_rate, target_pitch;
-// } FoldInput;
-// typedef struct {
-//     FoldPhase phase;
-//     FoldFault fault;
-//     uint32_t since, last, stable_at;
-//     uint16_t token;
-//     uint8_t timing, park, imu_control, hold_valid;
-//     float big_ref, small_ref;
-// } FoldState;
+typedef enum {
+    DEPLOY_IDLE, DEPLOY_LIFT_SMALL, DEPLOY_OPEN_BIG, DEPLOY_FINISHED
+} PitchDeployPhase;
 
-// void FoldingTask(FoldState *s, const FoldInput *in);
+typedef struct {
+    PitchDeployPhase phase;
+    float small_target_rad;
+    float small_release_rad;
+    float big_hold_rad;
+    uint32_t stable_since_ms;
+    bool timing_open;
+} PitchDeploy;
+
+bool PitchOpenStable(PitchDeploy *deploy, uint32_t now_ms, bool feedback_valid,
+                     float open_error_rad, float rate_rad_s);
+bool PitchDeployUpdate(PitchDeploy *deploy, bool opening, bool feedback_valid,
+                       bool big_open, bool big_settled, float small_angle_rad, float big_angle_rad);
+
+typedef struct {
+    uint16_t request_id;
+    uint8_t park;
+    bool committed;
+} FoldGate;
+
+// 返回本周期是否允许给 Pitch 下发收起目标。
+bool FoldGateUpdate(FoldGate *gate, bool enabled, bool closing, bool pitch_online,
+                    bool pitch_open, bool pitch_stowed, bool yaw_parked, uint16_t ack_id);

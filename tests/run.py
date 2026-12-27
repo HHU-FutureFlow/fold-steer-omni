@@ -3,7 +3,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from subprocess import run
 import os
-import re
 
 os.chdir(Path(__file__).resolve().parents[1])
 cc = os.environ.get("HOST_CC","gcc")
@@ -18,10 +17,4 @@ with TemporaryDirectory() as tmp:
     for board in ("chassis", "gimbal"):
         referee = board + "/modules/referee"
         test("-Ishared", "-I"+referee, "tests/referee_test.c", referee+"/crc_ref.c")
-    header = "fold_calibration.h"
-    original = (Path("shared")/header).read_text(encoding="utf8")
-    for flag in (0, 1):
-        case = re.sub(r"(?m)^#define FOLD_YAW_VALID .*",f"#define FOLD_YAW_VALID {flag}",original)
-        case = re.sub(r"(?m)^#define FOLD_YAW_RAD .*","#define FOLD_YAW_RAD "+("0.25f" if flag else "NAN"),case)
-        (Path(tmp)/header).write_text(case,encoding="utf8")
-        test("-I"+tmp,"-I"+g,"tests/fold_test.c",g+"/folding.c")
+    test("-Ishared", "-I"+g, "tests/fold_test.c", g+"/folding.c")

@@ -21,13 +21,15 @@ extern volatile float dbg_bullet_speed;
 
 // VarScope 观测变量: 视觉SP下发 yaw 命令(deg)
 volatile float dbg_vision_yaw_cmd = 0.0f;
-// VarScope 观测变量: 视觉SP mode(-1离线/NULL, 0待机, 1/2有效跟踪) / 原始yaw(rad)
+// VarScope：选中视觉档、向上位机请求视觉、实际采纳视觉帧，三者可能不同。
+volatile uint8_t dbg_vision_requested, dbg_vision_tx_mode, dbg_vision_applied;
+// 上位机最近下发的 mode（-1 表示还没收到有效帧）和原始 yaw。
 volatile float dbg_vision_mode = -1.0f;
 volatile float dbg_vision_yaw_raw = 0.0f;
 // VarScope 观测变量: 视觉SP下发 pitch 原始值(rad) / 按 VISION_PITCH_SIGN 变换后转deg的命令(deg)
 volatile float dbg_vision_pitch = 0.0f;
 volatile float dbg_vision_pitch_cmd = 0.0f;
-// VarScope 帧龄观测: 距上一帧有效视觉SP帧的毫秒数(正常在线 <=25ms, 持续增长=断链/卡帧)
+// VarScope 帧龄观测: 距上一帧有效视觉SP帧的毫秒数
 extern volatile uint32_t sp_rx_tick_ms;
 extern uint32_t HAL_GetTick(void);
 volatile float dbg_vision_frame_age_ms = 0.0f;
@@ -94,6 +96,9 @@ static uint8_t keyboard_shoot_allowed;
 static uint8_t keyboard_shoot_last_key_count;
 #if REMOTE_SRC_VIDEO_LINK
 static uint8_t video_keyboard_active;
+static uint8_t video_keyboard_r_count_at_entry;
+static uint8_t video_fold_requested;
+static uint8_t video_fold_b_count, video_fold_x_count;
 #endif
 volatile uint8_t keyboard_shoot_fire_active;
 
@@ -168,17 +173,25 @@ void RobotCMDInit()
     };
     cmd_can_comm = CANCommInit(&comm_conf);
 #endif // GIMBAL_BOARD
-#if REMOTE_SRC_VIDEO_LINK
+#if REMOTE_SRC_VIDEO_LINK || REMOTE_CONTROL_USE_SBUS
     robot_state = ROBOT_STOP; // 首帧不能自动解锁
 #else
     robot_state = ROBOT_READY;
 #endif
 }
 
+static float last_gimbal_offset_deg;
+static uint8_t gimbal_offset_valid;
+
 static void CalcOffsetAngle(void)
 {
-    chassis_cmd_send.offset_angle = gimbal_fetch_data.yaw_online ?
-        remainderf(gimbal_fetch_data.yaw_motor_single_round_angle-YAW_FORWARD_DEG,360.0f) : 0;
+    if (gimbal_fetch_data.yaw_online)
+    {
+        last_gimbal_offset_deg =
+            remainderf(gimbal_fetch_data.yaw_motor_single_round_angle - YAW_FORWARD_DEG, 360.0f);
+        gimbal_offset_valid = 1;
+    }
+    chassis_cmd_send.offset_angle = gimbal_fetch_data.yaw_online ? last_gimbal_offset_deg : 0.0f;
 }
 
 
@@ -199,7 +212,8 @@ static void ApplySticks(const int16_t *ch)
     chassis_cmd_send.vy = abs(right_y) > RC_STICK_DEADZONE ? 30.0f * right_y : 0.0f;
 }
 
-static void RemoteControlSet(const RC_ctrl_t *input)
+// 返回本拍是否选择视觉。两种控制来源共用 SwC 收起和 SwB 底盘逻辑。
+static uint8_t RemoteControlSet(const RC_ctrl_t *input)
 {
     const int8_t swc = input->rc.sw[RC_SBUS_SW_SWC];
     const int16_t *ch = input->rc.ch;
@@ -212,6 +226,11 @@ static void RemoteControlSet(const RC_ctrl_t *input)
         chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
     }
 
+    if (ch[RC_SBUS_CH_VRB] > RC_VISION_VRB_THRESHOLD)
+    {
+        chassis_cmd_send.vx = chassis_cmd_send.vy = chassis_cmd_send.wz = 0.0f;
+        return 1;
+    }
     ApplySticks(ch);
 
     // SwD 是 CH10 拨杆。SwB 不再参与摩擦轮使能。
@@ -224,6 +243,7 @@ static void RemoteControlSet(const RC_ctrl_t *input)
     // SwD 通过上电/急停保护后，同时启动摩擦轮和拨盘。
     shoot_cmd_send.load_mode = friction_on ? LOAD_BURSTFIRE : LOAD_STOP;
     shoot_cmd_send.shoot_rate = friction_on ? 16.0f : 0.0f;
+    return 0;
 }
 
 /**
@@ -277,19 +297,13 @@ static void MouseKeySet(const RC_ctrl_t *input)
         shoot_cmd_send.load_mode = LOAD_BURSTFIRE;
         break;
     }
-    switch (input->key_count[KEY_PRESS][Key_R] % 2) // R键开关弹舱
-    {
-    case 0:
-   
-        gimbal_cmd_send.gimbal_mode =    GIMBAL_GYRO_MODE;
-        chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
-
-        break;
-    default:
-                gimbal_cmd_send.gimbal_mode =    GIMBAL_GYRO_MODE;
-        chassis_cmd_send.chassis_mode = CHASSIS_NO_FOLLOW;
-        break;
-    }
+    uint8_t r_count = input->key_count[KEY_PRESS][Key_R];
+#if REMOTE_SRC_VIDEO_LINK
+    // 进入图传键盘档时从状态 1 开始，之后每按一次 R 切换底盘模式。
+    r_count = (uint8_t)(r_count - video_keyboard_r_count_at_entry + 1);
+#endif
+    gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+    chassis_cmd_send.chassis_mode = r_count % 2 ? CHASSIS_NO_FOLLOW : CHASSIS_ROTATE;
     switch (input->key_count[KEY_PRESS][Key_F] % 2) // F键开关摩擦轮
     {
     case 0:
@@ -364,7 +378,7 @@ static void MouseKeySet(const RC_ctrl_t *input)
 }
 
 /**
- * @brief 左开关[中]视觉自瞄(改动清单C-绝对角直导). 视觉端(tongjiceshi)经 SP 下发
+ * @brief 视觉自瞄。视觉端经 SP 下发
  *        yaw/pitch 为【世界系绝对角度】(含目标角与机械偏差补偿, 视觉端已用云台四元数
  *        旋转融合当前姿态), 故直接作为云台/底盘目标下发, 禁止再叠加自身 INS 基准
  *        (绝对角 + INS 会双倍偏). 符号仍在消费口取反(见 VISION_YAW_SIGN).
@@ -372,37 +386,15 @@ static void MouseKeySet(const RC_ctrl_t *input)
  *        pitch 云台板本地闭环(经 gimbal_cmd_send.pitch 送至云台角度环).
  *        图传中档选择视觉，右侧功能键仅选择底盘模式。
  */
-static void VisionAimSet(void)
+static void VisionAimSet(const SP_VisionToGimbal_t *rx_sp)
 {
-    const SP_VisionToGimbal_t *rx_sp = SPProtocolGetRecv();
-
-    // VarScope 门控观测: 先记录 mode 与原始 yaw, 再走分支, 便于定位视觉"能收到但云台不动"
-    dbg_vision_mode = (rx_sp == NULL) ? -1.0f : (float)rx_sp->mode;
-    dbg_vision_yaw_raw = (rx_sp == NULL) ? 0.0f : rx_sp->yaw;
-    // VarScope 帧龄观测: 距上一帧有效视觉帧的毫秒数(HAL_GetTick - 帧到达时刻)
-    dbg_vision_frame_age_ms = (float)(HAL_GetTick() - sp_rx_tick_ms);
-
-    // 待机、离线或非法模式保持上一角度，但不得沿用旧发射命令。
-    if (!rx_sp || !SPProtocolIsOnline() || (rx_sp->mode != 1 && rx_sp->mode != 2))
-    {
-        shoot_cmd_send.shoot_mode = SHOOT_OFF;
-        shoot_cmd_send.friction_mode = FRICTION_OFF;
-        shoot_cmd_send.load_mode = LOAD_STOP;
-        return;
-    }
-
-    // mode==1(控制云台不开火) / mode==2(控制云台且开火): 云台均跟随视觉目标.
-    // 开火完全由上位机(视觉端) mode 决定, 不再由遥控器拨轮触发:
-    //   mode==1: 云台跟随 + 显式停射击(摩擦轮/拨弹全关);
-    //   mode==2: 云台跟随 + 开火(摩擦轮预转 + 拨弹连发, 射频 8 发/s);
-    //   拨轮 dial 不再参与本分支(开火权移交上位机), 急停仍由 EmergencyHandler 保留.
     // 桌面版的 yaw 角度方向和速度、加速度方向分别定义。
     static const float VISION_YAW_SIGN = -1.0f;
     static const float VISION_PITCH_SIGN = 1.0f;
     // yaw 角度命令符号: 由 -1(取反) 翻为 +1(不取反).
     //   仅作用于 gimbal_cmd_send.yaw 角度项; yaw_vel/yaw_acc 前馈仍用 VISION_YAW_SIGN,
     //   不随本次改动翻转, 避免影响已标定的前馈方向.
-    static const float VISION_YAW_ANGLE_SIGN = 1.0f;
+    static const float VISION_YAW_ANGLE_SIGN = -1.0f;
 
     // yaw: 绝对目标(rad -> deg)直接下发, 由底盘板执行; 视觉已含当前姿态融合, 不再叠 INS
     gimbal_cmd_send.yaw = VISION_YAW_ANGLE_SIGN * rx_sp->yaw * RAD_2_DEGREE;
@@ -421,10 +413,10 @@ static void VisionAimSet(void)
     // VarScope: 记录实际下发的 pitch 前馈量(与 gimbal_cmd_send 同源, 便于与云台侧
     dbg_vision_pitch_vel = gimbal_cmd_send.pitch_vel; // deg/s(已含 VISION_PITCH_SIGN)
     dbg_vision_pitch_acc = gimbal_cmd_send.pitch_acc; // rad/s^2(已含 VISION_PITCH_SIGN)
-    dbg_vision_pitch = rx_sp->pitch;                                                       // VarScope: 视觉SP下发pitch原始值(rad)
     dbg_vision_pitch_cmd = VISION_PITCH_SIGN * rx_sp->pitch * RAD_2_DEGREE;                // VarScope: 视觉SP下发pitch命令(deg)
 
-    // 开火与否由上机位 mode 决定:
+#if !REMOTE_SRC_VIDEO_LINK
+    // 图传仅允许键盘档发射，视觉档不授予发射许可。
     if (rx_sp->mode == 2)
     {
         // 视觉端已判定可开火(tracking 且 plan.fire): 摩擦轮预转 + 拨弹连发
@@ -434,12 +426,53 @@ static void VisionAimSet(void)
         shoot_cmd_send.shoot_rate = 8;
         shoot_cmd_send.bullet_speed = SMALL_AMU_30; // 自瞄固定 18m/s 弹速档(摩擦轮 FRICTION_SPEED_REF_18 = 20000 deg/s)
     }
-    else
+#endif
+}
+
+static void UpdateVisionControl(uint8_t requested, uint8_t was_gyro)
+{
+    static uint8_t enabled_last_tick;
+    static uint32_t entry_frame;
+    // 反馈来自上一拍。刚解除急停或刚离开折叠时，先让云台检查展开状态。
+    const uint8_t enabled = requested && robot_state == ROBOT_READY && was_gyro &&
+        gimbal_cmd_send.gimbal_mode == GIMBAL_GYRO_MODE &&
+        !gimbal_fetch_data.fold_state && !gimbal_fetch_data.pitch_deploying;
+
+    // 即使视觉尚未回包也要先上报请求，避免两端相互等待。
+    SPProtocolSetMode(enabled);
+    dbg_vision_requested = requested;
+    dbg_vision_tx_mode = enabled;
+
+    // USB 回调会覆盖同一个缓冲区，帧号、模式和指令必须取自同一帧。
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const SP_VisionToGimbal_t *latest = SPProtocolGetRecv();
+    const SP_VisionToGimbal_t frame = latest ? *latest : (SP_VisionToGimbal_t){0};
+    const uint32_t seq = sp_rx_frame_cnt;
+    const uint32_t tick = sp_rx_tick_ms;
+    const uint8_t online = SPProtocolIsOnline();
+    __set_PRIMASK(mask);
+
+    if (enabled && !enabled_last_tick)
+        entry_frame = seq;
+    enabled_last_tick = enabled;
+    dbg_vision_mode = latest ? (float)frame.mode : -1.0f;
+    dbg_vision_yaw_raw = frame.yaw;
+    dbg_vision_pitch = frame.pitch;
+    dbg_vision_frame_age_ms = latest ? (float)(HAL_GetTick() - tick) : -1.0f;
+    dbg_vision_rx_frame_cnt = seq;
+    dbg_vision_applied = 0;
+    if (!requested)
+        return;
+
+    // 过渡、待机、离线或尚未收到切档后的新帧时，不沿用旧发射命令。
+    shoot_cmd_send = (Shoot_Ctrl_Cmd_s){.shoot_mode = SHOOT_OFF,
+        .friction_mode = FRICTION_OFF, .load_mode = LOAD_STOP};
+    if (enabled && latest && online && seq != entry_frame &&
+        (frame.mode == 1 || frame.mode == 2))
     {
-        // mode==1: 云台跟随但显式停射击, 杜绝旧指令残留连发
-        shoot_cmd_send.shoot_mode = SHOOT_OFF;
-        shoot_cmd_send.friction_mode = FRICTION_OFF;
-        shoot_cmd_send.load_mode = LOAD_STOP;
+        VisionAimSet(&frame);
+        dbg_vision_applied = 1;
     }
 }
 
@@ -573,7 +606,10 @@ void RobotCMDTask()
     dbg_vision_pitch_vel = dbg_vision_pitch_acc = 0.0f;
     RC_ctrl_t input;
     const uint8_t online = RemoteControlRead(&input);
-    if (!EmergencyHandler(&input, online))
+    const uint8_t was_gyro = gimbal_cmd_send.gimbal_mode == GIMBAL_GYRO_MODE;
+    const uint8_t stopped = EmergencyHandler(&input, online);
+    uint8_t vision_requested = 0;
+    if (!stopped)
     {
 #if REMOTE_SRC_VIDEO_LINK
         // 脱离只改变底盘跟随关系，云台保持 IMU 闭环，不能用折叠模式代替。
@@ -598,12 +634,29 @@ void RobotCMDTask()
             {
                 keyboard_shoot_allowed = 0;
                 keyboard_shoot_last_key_count = input.key_count[KEY_PRESS][Key_G];
+                video_keyboard_r_count_at_entry = input.key_count[KEY_PRESS][Key_R];
+                video_fold_b_count = input.key_count[KEY_PRESS][Key_B];
+                video_fold_x_count = input.key_count[KEY_PRESS][Key_X];
                 video_keyboard_active = 1;
             }
+
+            // B 收起，X 展开。只响应进入 C 档后的新按键。
+            const uint8_t b_count = input.key_count[KEY_PRESS][Key_B];
+            const uint8_t x_count = input.key_count[KEY_PRESS][Key_X];
+            if (x_count != video_fold_x_count)
+                video_fold_requested = 0;
+            else if (b_count != video_fold_b_count)
+                video_fold_requested = 1;
+            video_fold_b_count = b_count;
+            video_fold_x_count = x_count;
+
+            // 折叠或展开过渡中忽略小陀螺切换，展开后从平移恢复。
+            if (video_fold_requested || gimbal_fetch_data.fold_state)
+                video_keyboard_r_count_at_entry = input.key_count[KEY_PRESS][Key_R];
             MouseKeySet(&input);
         }
-        else
-            VisionAimSet();
+        else if (switch_is_mid(input.rc.switch_left))
+            vision_requested = 1;
 
         // 发射许可仅在 C 档有效，离开 C 档立即撤销。
         if (!switch_is_up(input.rc.switch_left))
@@ -614,50 +667,52 @@ void RobotCMDTask()
                 .friction_mode = FRICTION_OFF, .load_mode = LOAD_STOP};
             keyboard_shoot_fire_active = 0;
         }
+
+        // 切出键盘档仍保持收起请求，返回 C 档按 X 才展开。
+        if (video_fold_requested)
+            gimbal_cmd_send.gimbal_mode = GIMBAL_FOLD_MODE;
 #else
         if (input.rc.sw[RC_SBUS_SW_SWA] == -1)
         {
-            // SwA 下档允许控制：VrB 拧到视觉档位后进入视觉自瞄，否则用遥控器控制。
-            if (input.rc.ch[RC_SBUS_CH_VRB] > RC_VISION_VRB_THRESHOLD)
-            {
-                gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
-                // 视觉只接管云台与发射，底盘模式仍沿用 SwB/SwC 开关。
-                chassis_cmd_send.chassis_mode =
-                    input.rc.sw[RC_SBUS_SW_SWC] == 1
-                        ? CHASSIS_NO_FOLLOW
-                        : CHASSIS_FOLLOW_GIMBAL_YAW;
-                if (input.rc.sw[RC_SBUS_SW_SWB] == -1)
-                    chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
-                chassis_cmd_send.vx = chassis_cmd_send.vy = 0.0f;
-                VisionAimSet();
-            }
-            else
-                RemoteControlSet(&input);
+            vision_requested = RemoteControlSet(&input);
         }
         else if (switch_is_up(input.rc.switch_left))
             MouseKeySet(&input);
         else if (switch_is_mid(input.rc.switch_left))
         {
             gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
-            VisionAimSet();
+            vision_requested = 1;
         }
 #endif
+    }
+    UpdateVisionControl(vision_requested, was_gyro);
+    if (!stopped)
+    {
+        // 自动抬头期间同步清零遥控目标，结束后从水平恢复手动。
+        if (gimbal_fetch_data.pitch_deploying)
+        {
+            gimbal_cmd_send.pitch = 0.0f;
+            gimbal_cmd_send.pitch_vel = gimbal_cmd_send.pitch_acc = 0.0f;
+        }
         gimbal_cmd_send.pitch = LimitPitchTarget(gimbal_cmd_send.pitch);
+        if (gimbal_cmd_send.gimbal_mode == GIMBAL_FOLD_MODE || gimbal_fetch_data.fold_state)
+        {
+            // 使用当前航向恢复遥控。折叠期间保留摇杆平移和云台坐标系。
+            gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
+            chassis_cmd_send.chassis_mode = CHASSIS_FOLD_TRANSLATE;
+            chassis_cmd_send.offset_angle = last_gimbal_offset_deg;
+            if (!gimbal_offset_valid)
+                chassis_cmd_send.vx = chassis_cmd_send.vy = 0.0f;
+        }
     }
 
     if (robot_state != ROBOT_READY || chassis_cmd_send.chassis_mode == CHASSIS_ZERO_FORCE)
         chassis_cmd_send.cap_discharge = 0U;
 
-#if REMOTE_SRC_VIDEO_LINK
-    SPProtocolSetMode(gimbal_cmd_send.gimbal_mode == GIMBAL_GYRO_MODE &&
-                      switch_is_mid(input.rc.switch_left));
-#endif
-
     // VarScope 桥接: 实测接收频率(无条件刷新, 与左开关档位无关, 便于任意模式下观测链路)
     dbg_vision_rx_freq_hz = sp_rx_freq_hz;
     dbg_vision_rx_dt_ms = sp_rx_dt_ms;
     dbg_vision_rx_dt_max_ms = sp_rx_dt_max_ms;
-    dbg_vision_rx_frame_cnt = sp_rx_frame_cnt;
     // 弹速上报: 裁判系统已反馈真实弹速(>0.5 m/s)时上报真实值, 否则维持占位 15
     if (dbg_bullet_speed > 0.5f)
         SPProtocolSetBullet(dbg_bullet_speed, 0);

@@ -14,6 +14,9 @@
 #define DM_V_MAX  45.0f
 #define DM_T_MIN  (-10.0f)
 #define DM_T_MAX   10.0f
+#define DM_POSITION_KP_DEFAULT 8U
+#define DM_POSITION_KD_DEFAULT 1U
+#define DM_POSITION_TORQUE_FF_DEFAULT 1.0f
 
 typedef struct 
 {
@@ -53,6 +56,9 @@ typedef struct
     DaemonInstance* motor_daemon;
     uint32_t lost_cnt;
     int ctrl_mode; // 电机控制模式,0:陀螺仪位置闭环,1:电机编码器位置闭环
+    uint16_t position_kp_code;
+    uint16_t position_kd_code;
+    float position_torque_ff;
 }DMMotorInstance;
 
 typedef enum
@@ -74,6 +80,7 @@ typedef enum
 DMMotorInstance *DMMotorInit(Motor_Init_Config_s *config);
 
 void DMMotorSetRef(DMMotorInstance *motor, float ref);
+void DMMotorSetPositionEffort(DMMotorInstance *motor, uint16_t kp_code, uint16_t kd_code, float torque_ff);
 
 void DMMotorOuterLoop(DMMotorInstance *motor,Closeloop_Type_e closeloop_type);
 

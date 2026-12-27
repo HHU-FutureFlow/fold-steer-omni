@@ -1,161 +1,126 @@
-// #include "folding.h"
-// #include "fold_calibration.h"
-// #include <math.h>
+#include "folding.h"
+#include "fold_calibration.h"
 
-// static float advance(float x, float goal, float rate, float dt)
-// {
-//     float d = goal-x;
-//     float step = fminf(rate, sqrtf(8.0f*fabsf(d))) * dt;
-//     return x + fmaxf(-step, fminf(step, d));
-// }
-// static void enter(FoldState *s, FoldPhase phase, uint32_t now)
-// {
-//     s->phase = phase;
-//     s->since = now;
-//     s->timing = 0;
-// }
-// static int stable(FoldState *s, int ok, uint32_t now)
-// {
-//     if (!ok) { s->timing = 0; return 0; }
-//     if (!s->timing) { s->stable_at = now; s->timing = 1; }
-//     return now-s->stable_at >= FOLD_STABLE_MS;
-// }
-// static void hold(FoldState *s, const FoldInput *i)
-// {
-//     s->big_ref = i->big;
-//     s->small_ref = i->small;
-//     s->imu_control = 0;
-//     s->hold_valid = i->pair_ready && isfinite(i->big) && isfinite(i->small) &&
-//         i->big >= BIG_MIN_RAD && i->big <= BIG_MAX_RAD &&
-//         i->small >= SMALL_MIN_RAD && i->small <= SMALL_MAX_RAD;
-// }
-// static void fail(FoldState *s, const FoldInput *i, FoldFault fault)
-// {
-//     hold(s, i);
-//     s->park = 0;
-//     s->fault = fault;
-//     enter(s, FOLD_FAULT, i->ms);
-// }
+float PitchEncoderTurnOffset(float raw_angle, float travel_center)
+{
+    // 机构行程小于半圈，展开和收起目标共用同一个编码器圈数偏移。
+    return roundf((raw_angle - travel_center) / PITCH_ENCODER_PERIOD_RAD) * PITCH_ENCODER_PERIOD_RAD;
+}
 
-// void FoldingTask(FoldState *s, const FoldInput *i)
-// {
-//     const uint32_t now = i->ms;
-//     const uint32_t elapsed = now-s->last;
-//     const float dt = elapsed <= 20U ? elapsed*0.001f : 0;
-//     s->last = now;
-//     if (!i->enabled || i->request == FOLD_IDLE)
-//     {
-//         *s = (FoldState){.token=s->token, .last=now};
-//         return;
-//     }
-//     if (s->phase == FOLD_FAULT || s->phase == FOLD_HOLDING)
-//     {
-//         // 反馈中断后，不能再用中断前的编码器位置作为保持目标。
-//         if (!i->pair_ready || i->motor_fault) s->hold_valid = 0;
-//         if (s->phase == FOLD_FAULT) return;
-//     }
-//     if (i->request != FOLD_OPEN && i->request != FOLD_CLOSE)
-//         return fail(s,i,FOLD_INVALID);
-//     // Yaw 尚未标定时按下 B 键，必须取消之前的运动目标。
-//     if (i->request == FOLD_CLOSE && !FoldCalibrated())
-//     {
-//         if (s->phase != FOLD_HOLDING)
-//         {
-//             int had_control = s->hold_valid;
-//             hold(s,i);
-//             s->hold_valid &= had_control;
-//             enter(s,FOLD_HOLDING,now);
-//         }
-//         s->fault = FOLD_UNCALIBRATED;
-//         s->park = 0;
-//         return;
-//     }
-//     if (s->phase == FOLD_DISABLED || s->phase == FOLD_HOLDING)
-//     {
-//         s->fault = FOLD_OK;
-//         s->hold_valid = 0;
-//         enter(s,FOLD_STARTING,now);
-//     }
-//     if (i->motor_fault) return fail(s,i,FOLD_AXIS_LOST);
-//     if (!i->imu_valid || !isfinite(i->pitch) || !isfinite(i->pitch_rate))
-//         return fail(s,i,FOLD_IMU_LOST);
-//     if (s->phase == FOLD_STARTING)
-//     {
-//         if (now-s->since > 1000U) return fail(s,i,FOLD_TIMEOUT);
-//         if (s->hold_valid && !i->pair_ready) return fail(s,i,FOLD_AXIS_LOST);
-//         if (!i->pair_ready) return;
-//         if (!s->hold_valid) hold(s,i);
-//         if (!i->yaw_online) return;
-//     }
-//     if (!i->pair_ready) return fail(s,i,FOLD_AXIS_LOST);
-//     if (!i->yaw_online) return fail(s,i,FOLD_YAW_LOST);
-//     if (!(i->big >= BIG_MIN_RAD && i->big <= BIG_MAX_RAD &&
-//           i->small >= SMALL_MIN_RAD && i->small <= SMALL_MAX_RAD) ||
-//         !isfinite(i->big_rate) || !isfinite(i->small_rate) || !isfinite(i->target_pitch))
-//         return fail(s,i,FOLD_INVALID);
-//     if (i->request == FOLD_CLOSE && !s->park)
-//     {
-//         hold(s,i);
-//         if (++s->token == 0) ++s->token;
-//         s->park = 1;
-//         enter(s,FOLD_YAW_ALIGNING,now);
-//     }
-//     if (i->request == FOLD_OPEN && (s->park || s->phase == FOLD_STARTING))
-//     {
-//         s->park = 0;
-//         s->imu_control = 1;
-//         s->big_ref = i->big;
-//         s->small_ref = i->pitch;  // 从编码器反馈平滑切换到 IMU 反馈
-//         enter(s,FOLD_DEPLOYING,now);
-//     }
-//     if (s->phase != FOLD_WORKING && s->phase != FOLD_STOWED && now-s->since > 15000U)
-//         return fail(s,i,FOLD_TIMEOUT);
+// 只对正向抬升加力，接近目标时线性减小，越过目标后不再推。
+float PitchLiftAssist(float error_rad, float taper_rad, float max_torque)
+{
+    if (!(error_rad > 0.0f) || !(taper_rad > 0.0f))
+        return 0.0f;
+    return max_torque * fminf(error_rad / taper_rad, 1.0f);
+}
 
-//     const int ack = i->parked && i->ack == s->token && s->token != 0;
-//     switch (s->phase)
-//     {
-//     case FOLD_YAW_ALIGNING:
-//         if (ack) enter(s,FOLD_YAW_READY,now);
-//         break;
-//     case FOLD_YAW_READY:
-//         if (!ack) return fail(s,i,FOLD_YAW_LOST);
-//         if (stable(s, fabsf(i->big_rate)<0.08f && fabsf(i->small_rate)<0.08f, now))
-//             enter(s,FOLD_STOWING,now);
-//         break;
-//     case FOLD_STOWING:
-//     case FOLD_STOWED:
-//         // 更新任一关节的目标角之前，先核对本次停靠请求的到位确认。
-//         if (!ack) return fail(s,i,FOLD_YAW_LOST);
-//         s->big_ref = advance(s->big_ref,BIG_STOW_RAD,1.0f,dt);
-//         s->small_ref = advance(s->small_ref,SMALL_STOW_RAD,1.0f,dt);
-//         if (s->phase == FOLD_STOWING && stable(s,
-//             fabsf(i->big-BIG_STOW_RAD)<0.03f && fabsf(i->small-SMALL_STOW_RAD)<0.03f &&
-//             fabsf(i->big_rate)<0.08f && fabsf(i->small_rate)<0.08f,now))
-//             enter(s,FOLD_STOWED,now);
-//         break;
-//     case FOLD_DEPLOYING:
-//     case FOLD_SETTLING:
-//     case FOLD_WORKING:
-//         if ((i->small <= SMALL_MIN_RAD+0.02f && s->small_ref < i->pitch-0.01f) ||
-//             (i->small >= SMALL_MAX_RAD-0.02f && s->small_ref > i->pitch+0.01f))
-//             return fail(s,i,FOLD_LIMIT);
-//         // 等末端的小 Pitch 跟上目标角后，再继续展开承重的大 Pitch。
-//         if (fabsf(s->small_ref-i->pitch) < 0.12f)
-//             s->big_ref = advance(s->big_ref,BIG_OPEN_RAD,0.7f,dt);
-//         s->small_ref = advance(s->small_ref,s->phase == FOLD_WORKING ? i->target_pitch : 0,
-//                                1.0f,dt);
-//         if (s->phase == FOLD_WORKING)
-//         {
-//             if (fabsf(i->big-BIG_OPEN_RAD)>0.10f) return fail(s,i,FOLD_LIMIT);
-//             break;
-//         }
-//         if (s->phase == FOLD_DEPLOYING && fabsf(s->big_ref-BIG_OPEN_RAD)<0.001f)
-//             enter(s,FOLD_SETTLING,now);
-//         if (s->phase == FOLD_SETTLING && stable(s,
-//             fabsf(i->big-BIG_OPEN_RAD) <= 0.035f && fabsf(i->big_rate)<0.08f &&
-//             fabsf(i->pitch)<0.035f && fabsf(i->pitch_rate)<0.08f,now))
-//             enter(s,FOLD_WORKING,now);
-//         break;
-//     default: break;
-//     }
-// }
+bool PitchStowSettled(float error_rad, float rate_rad_s, float tolerance_rad)
+{
+    // error 是收起目标减去反馈。负误差超过余量表示反馈越过收起上限。
+    return error_rad >= -PITCH_STOW_MARGIN_RAD &&
+           fabsf(error_rad) <= tolerance_rad && fabsf(rate_rad_s) <= PITCH_SETTLED_RATE_RAD_S;
+}
+
+// 大轴经过展开区或短暂减速时仍保持小轴的机械目标。
+bool PitchOpenStable(PitchDeploy *deploy, uint32_t now_ms, bool feedback_valid,
+                     float open_error_rad, float rate_rad_s)
+{
+    const bool settled = deploy->phase == DEPLOY_OPEN_BIG && feedback_valid &&
+        fabsf(open_error_rad) <= BIG_DEPLOY_FINISH_TOL_RAD &&
+        fabsf(rate_rad_s) <= PITCH_SETTLED_RATE_RAD_S;
+    if (!settled)
+    {
+        deploy->timing_open = false;
+        return false;
+    }
+    if (!deploy->timing_open)
+    {
+        deploy->timing_open = true;
+        deploy->stable_since_ms = now_ms;
+    }
+    return now_ms - deploy->stable_since_ms >= BIG_DEPLOY_STABLE_MS;
+}
+
+bool PitchDeployUpdate(PitchDeploy *deploy, bool opening, bool feedback_valid,
+                       bool big_open, bool big_settled, float small_angle_rad, float big_angle_rad)
+{
+    if (!opening)
+    {
+        *deploy = (PitchDeploy){0};
+        return false;
+    }
+    // 短时掉线时停机，恢复后继续使用同一个目标。
+    if (!feedback_valid || deploy->phase == DEPLOY_FINISHED)
+        return false;
+    if (big_open && (deploy->phase == DEPLOY_IDLE ||
+                     (deploy->phase == DEPLOY_OPEN_BIG && big_settled)))
+    {
+        deploy->phase = DEPLOY_FINISHED;
+        return false;
+    }
+    if (deploy->phase == DEPLOY_IDLE)
+    {
+        // 同时锁存两轴起点，等待期间大轴保持该角度。
+        deploy->big_hold_rad = big_angle_rad;
+        deploy->small_target_rad = small_angle_rad +
+            SMALL_DEPLOY_MECHANICAL_LIFT_DEG * (PITCH_ENCODER_PERIOD_RAD / 360.0f);
+        deploy->small_release_rad = small_angle_rad +
+            SMALL_DEPLOY_RELEASE_DEG * (PITCH_ENCODER_PERIOD_RAD / 360.0f);
+        deploy->phase = DEPLOY_LIFT_SMALL;
+    }
+    // 实际抬升达到放行角后只切换一次，过冲也算已抬到。
+    else if (deploy->phase == DEPLOY_LIFT_SMALL &&
+             small_angle_rad >= deploy->small_release_rad)
+        deploy->phase = DEPLOY_OPEN_BIG;
+    return true;
+}
+
+bool FoldGateUpdate(FoldGate *gate, bool enabled, bool closing, bool pitch_online,
+                    bool pitch_open, bool pitch_stowed, bool yaw_parked, uint16_t ack_id)
+{
+    if (!enabled || (!closing && pitch_open))
+    {
+        gate->park = FOLD_PARK_OFF;
+        gate->committed = false;
+        return false;
+    }
+
+    if (!closing)
+    {
+        // 已锁定时保持此机械角，直到展开完成。
+        if (gate->park != FOLD_PARK_LOCK)
+        {
+            gate->committed = false;
+            if (gate->park)
+                gate->park = FOLD_PARK_BRAKE;
+        }
+        return false;
+    }
+
+    if (!pitch_online)
+        return false;
+
+    if (gate->committed)
+    {
+        if (pitch_stowed)
+            gate->park = FOLD_PARK_LOCK;
+        return true;
+    }
+
+    if (!gate->park || gate->park == FOLD_PARK_BRAKE)
+    {
+        if (++gate->request_id == 0)
+            ++gate->request_id;
+        gate->park = pitch_open ? FOLD_PARK_ALIGN : FOLD_PARK_HOLD;
+        return false;
+    }
+
+    if (!yaw_parked || ack_id != gate->request_id)
+        return false;
+
+    // 只在下发收起目标前确认一次 Yaw。Pitch 自身失能仍由上游处理。
+    gate->committed = true;
+    gate->park = pitch_stowed ? FOLD_PARK_LOCK : FOLD_PARK_BRAKE;
+    return true;
+}
