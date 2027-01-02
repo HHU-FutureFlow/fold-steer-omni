@@ -23,9 +23,9 @@
 #define BIG_DEPLOY_TAPER_RAD 0.40f
 #define BIG_FOLD_KP_CODE 18U
 #define BIG_FOLD_KD_CODE 64U
-#define SMALL_ANGLE_KP 2.0f
+#define SMALL_ANGLE_KP 24.0f
 #define SMALL_FOLD_ANGLE_KP 5.5f
-#define SMALL_SPEED_TORQUE_LIMIT 3.5f
+#define SMALL_SPEED_TORQUE_LIMIT 3.5f 
 // 大轴放行后小轴继续追踪原目标，直到整个展开动作结束。
 #define SMALL_LIFT_KP_CODE 44U
 #define SMALL_LIFT_GRAVITY_MGL 1.54f
@@ -42,9 +42,9 @@
 static float pitch_speed_ff = 0.0f;// pitch速度前馈
 static float pitch_output_ff = 0.0f;   // pitch输出前馈(重力补偿+加速度前馈)
 volatile float pitch_speed_ff_gain = 1.0f;//速度前馈增益
-volatile float pitch_acc_ff_gain = 0.08f;//pitch加速度前馈增益
+volatile float pitch_acc_ff_gain = 0.04f;//pitch加速度前馈增益, N·m/(rad/s²)
 /* 重力前馈 τ = M·g·L·cos(Pitch+零位偏置)，单位 N·m；可在 EmberProbe 里实时微调 */
-volatile float pitch_gravity_mgl = 1.115f;
+volatile float pitch_gravity_mgl = 0.40f ;// 1.115f;
 static float pitch_gyro_deg;
 
 static attitude_t *gimba_IMU_data; // 云台IMU数据
@@ -103,14 +103,14 @@ void GimbalInit()
         .controller_param_init_config = {
             .angle_PID = {
                 .Kp = SMALL_ANGLE_KP,
-                .Ki = 0.05f,
+                .Ki = 0.3f,
                 .Kd = 0,
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
                 .IntegralLimit = 20,
                 .MaxOut = 500,
             },
             .speed_PID = {
-                .Kp =0.0165f,
+                .Kp = 0.01f,
                 .Ki = 0.01,  
                 .Kd = 0,   // 0
                 .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit ,
@@ -139,6 +139,7 @@ void GimbalInit()
    
     small_pitch_motor = DMMotorInit(&pitch_config);
 
+#ifndef BENCH_PITCH
     Motor_Init_Config_s big_pitch_config = {
         .can_init_config = {
             .can_handle = &hcan2,
@@ -148,6 +149,7 @@ void GimbalInit()
     };
      big_pitch_motor = DMMotorInit(&big_pitch_config);
      big_pitch_motor->motor_daemon->temp_count = 0;
+#endif
      small_pitch_motor->motor_daemon->temp_count = 0;
 
 
@@ -176,6 +178,7 @@ void GimbalTask()
 {
     DMMotorSetCtrlMode(big_pitch_motor, Motor_POSITION_MODE);
 
+    /* 小 Pitch 的 IMU.Pitch 与 Gyro[0] 同向，速度反馈直接使用 Gyro[0]。 */
     pitch_gyro_deg = gimba_IMU_data->Gyro[0] * RAD_2_DEGREE;
 
     // 获取云台控制数据
@@ -358,4 +361,22 @@ void GimbalTask()
 
    
 }
+
+#ifdef BENCH_PITCH
+/* 台架入口复用正式版的 IMU、小 Pitch 电机和板间发送配置。 */
+DMMotorInstance *GimbalBenchMotor(void)
+{
+    return small_pitch_motor;
+}
+
+attitude_t *GimbalBenchImu(void)
+{
+    return gimba_IMU_data;
+}
+
+CANCommInstance *GimbalBenchComm(void)
+{
+    return yaw_can_comm;
+}
+#endif
 
