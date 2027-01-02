@@ -9,6 +9,7 @@
 #include "can_comm.h"
 #include "dmmotor.h"
 #include "fold_calibration.h"
+#include "friction_comp.h"
 
 float debug_yaw_ref=0.0f;
 float debug_yaw_now=0.0f;
@@ -16,7 +17,28 @@ float debug_yaw_now=0.0f;
 static float yaw_speed_ff = 0.0f;// yaw速度前馈(deg/s,视觉下发)
 static float yaw_output_ff = 0.0f;   // yaw输出前馈(加速度前馈换算电流)
 volatile float yaw_speed_ff_gain =1.0f;// yaw速度前馈增益(与 pitch 同款)
-volatile float yaw_acc_ff_gain =0.08f;// yaw加速度前馈增益(与 pitch 同款)
+volatile float yaw_acc_ff_gain =0.03f;// yaw加速度前馈增益, N·m/(rad/s²); 台架旧deg链路0.0005236等效
+
+/* Yaw 双环参数，主代码默认为台架最后确认值，可在线微调。 */
+volatile float yaw_angle_kp = 10.0f;
+volatile float yaw_angle_ki = 0.0f;
+volatile float yaw_angle_kd = 0.0f;
+volatile float yaw_angle_i_limit = 100.0f;
+volatile float yaw_angle_out_limit = 500.0f;
+volatile float yaw_speed_kp = 0.07f;
+volatile float yaw_speed_ki = 0.008f;
+volatile float yaw_speed_kd = 0.0f;
+volatile float yaw_speed_i_limit = 2.0f;
+volatile float yaw_speed_out_limit = 2.5f;
+
+/* Yaw 摩擦/换向前馈参数。台架高频目标下摩擦/换向补偿会放大脉冲，正式版关闭。 */
+volatile float yaw_friction_nm = 0.08f;
+volatile float yaw_friction_viscous_nm_per_dps = 0.0f;
+volatile float yaw_reverse_extra_nm = 0.0f;
+volatile float yaw_reverse_time_ms = 50.0f;
+volatile float yaw_friction_deadband_dps = 0.3f;
+
+static FrictionCompState yaw_comp_state;
 static float yaw_gyro_deg;
 static float motor_angle=0.0f;
 
@@ -33,6 +55,7 @@ static uint8_t park_lost;
 volatile float debug_fold_yaw_continuous_rad;
 volatile float debug_fold_yaw_target_rad;
 volatile float debug_fold_yaw_error_rad;
+
 volatile uint8_t debug_fold_yaw_parked;
 
 
@@ -54,22 +77,26 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 5.0f,
-                .Ki = 0.0,
-                .Kd = 0.0,
+                .Kp = yaw_angle_kp,
+                .Ki = yaw_angle_ki,
+                .Kd = yaw_angle_kd,
                 .DeadBand = 0.0,
-                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 100,
+                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit |
+                           PID_Derivative_On_Measurement | PID_DerivativeFilter,
+                .IntegralLimit = yaw_angle_i_limit,
 
-                .MaxOut = 500,
+                .MaxOut = yaw_angle_out_limit,
+                .Derivative_LPF_RC = 0.00f,
             },
             .speed_PID = {
-                .Kp = 0.03f, // 0.015 → 0.03
-                .Ki = 0, 
-                .Kd = 0,
-                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit,
-                .IntegralLimit = 2,
-                .MaxOut = 1.5, // Yaw 软件限矩 1.5 N·m
+                .Kp = yaw_speed_kp,
+                .Ki = yaw_speed_ki,
+                .Kd = yaw_speed_kd,
+                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit |
+                           PID_Derivative_On_Measurement | PID_DerivativeFilter,
+                .IntegralLimit = yaw_speed_i_limit,
+                .MaxOut = yaw_speed_out_limit,
+                .Derivative_LPF_RC = 0.00f,
             },
             .other_angle_feedback_ptr = &yaw_cmd_recv.yaw_angle,
             // 还需要增加角速度额外反馈指针,注意方向,ins_task.md中有c板的bodyframe坐标系说明
@@ -94,6 +121,7 @@ void GimbalInit()
 
     yaw_motor = DMMotorInit(&yaw_config);
     yaw_motor->motor_daemon->temp_count = 0; // 首次收到电机反馈后才标记在线
+    FrictionCompReset(&yaw_comp_state);
 
     CANComm_Init_Config_s yaw_comm_config = {
         .can_config = {
@@ -112,9 +140,51 @@ void GimbalInit()
     gimbal_sub = SubRegister("gimbal_cmd", sizeof(Gimbal_Ctrl_Cmd_s));
 }
 
+static void ResetYawPid(void)
+{
+    yaw_motor->angle_PID.Pout = 0.0f;
+    yaw_motor->angle_PID.Iout = 0.0f;
+    yaw_motor->angle_PID.Dout = 0.0f;
+    yaw_motor->angle_PID.ITerm = 0.0f;
+    yaw_motor->angle_PID.Output = 0.0f;
+    yaw_motor->angle_PID.Last_Output = 0.0f;
+    yaw_motor->angle_PID.Last_ITerm = 0.0f;
+    yaw_motor->angle_PID.Last_Dout = 0.0f;
+    yaw_motor->angle_PID.Last_Err = 0.0f;
+    yaw_motor->angle_PID.Ref = 0.0f;
+    yaw_motor->angle_PID.Last_Measure = yaw_motor->angle_PID.Measure;
+
+    yaw_motor->speed_PID.Pout = 0.0f;
+    yaw_motor->speed_PID.Iout = 0.0f;
+    yaw_motor->speed_PID.Dout = 0.0f;
+    yaw_motor->speed_PID.ITerm = 0.0f;
+    yaw_motor->speed_PID.Output = 0.0f;
+    yaw_motor->speed_PID.Last_Output = 0.0f;
+    yaw_motor->speed_PID.Last_ITerm = 0.0f;
+    yaw_motor->speed_PID.Last_Dout = 0.0f;
+    yaw_motor->speed_PID.Last_Err = 0.0f;
+    yaw_motor->speed_PID.Ref = 0.0f;
+    yaw_motor->speed_PID.Last_Measure = yaw_motor->speed_PID.Measure;
+}
+
+static void ApplyYawPidParams(void)
+{
+    yaw_motor->angle_PID.Kp = yaw_angle_kp;
+    yaw_motor->angle_PID.Ki = yaw_angle_ki;
+    yaw_motor->angle_PID.Kd = yaw_angle_kd;
+    yaw_motor->angle_PID.IntegralLimit = yaw_angle_i_limit;
+    yaw_motor->angle_PID.MaxOut = yaw_angle_out_limit;
+    yaw_motor->speed_PID.Kp = yaw_speed_kp;
+    yaw_motor->speed_PID.Ki = yaw_speed_ki;
+    yaw_motor->speed_PID.Kd = yaw_speed_kd;
+    yaw_motor->speed_PID.IntegralLimit = yaw_speed_i_limit;
+    yaw_motor->speed_PID.MaxOut = yaw_speed_out_limit;
+}
+
 /* 机器人云台控制核心任务,后续考虑只保留IMU控制,不再需要电机的反馈 */
 void GimbalTask()
 {
+    ApplyYawPidParams();
     const uint32_t now = HAL_GetTick();
     const uint32_t irq_mask = __get_PRIMASK();
     __disable_irq();
@@ -153,6 +223,8 @@ void GimbalTask()
         !isfinite(yaw_gyro_deg) || !isfinite(motor_rate))
     {
         fold_dwell.id = 0;
+        ResetYawPid();
+        FrictionCompReset(&yaw_comp_state);
         DMMotorStop(yaw_motor);
     }
     else if (yaw_cmd_recv.park && yaw_cmd_recv.request_id)
@@ -177,6 +249,7 @@ void GimbalTask()
         const float speed = allowed ? fmaxf(-270.0f, fminf(270.0f, kp * error * RAD_2_DEGREE)) : 0.0f;
         yaw_gyro_deg = motor_rate * RAD_2_DEGREE;
         yaw_speed_ff = yaw_output_ff = 0.0f;
+        FrictionCompReset(&yaw_comp_state);
         DMMotorSetRef(yaw_motor, yaw_cmd_recv.yaw_angle + speed / kp);
         DMMotorSetMode(DM_CMD_MOTOR_MODE, yaw_motor);
         DMMotorEnable(yaw_motor);
@@ -187,7 +260,18 @@ void GimbalTask()
     {
         fold_dwell.id = 0;
         yaw_speed_ff = yaw_speed_ff_gain * yaw_cmd_recv.yaw_vel;
-        yaw_output_ff = yaw_acc_ff_gain * yaw_cmd_recv.yaw_acc;
+        const FrictionCompParams comp_params = {
+            .friction_nm = yaw_friction_nm,
+            .friction_viscous_nm_per_dps = yaw_friction_viscous_nm_per_dps,
+            .reverse_extra_nm = yaw_reverse_extra_nm,
+            .reverse_time_s = yaw_reverse_time_ms * 0.001f,
+            .deadband_dps = yaw_friction_deadband_dps,
+        };
+        FrictionCompOutput comp_output;
+        (void)FrictionCompUpdate(&yaw_comp_state, &comp_params,
+                                 yaw_motor->speed_PID.Ref, 0.005f, &comp_output);
+        yaw_output_ff = yaw_acc_ff_gain * yaw_cmd_recv.yaw_acc +
+                        comp_output.friction_nm + comp_output.reverse_nm;
         DMMotorSetRef(yaw_motor, yaw_cmd_recv.yaw_ref);
         DMMotorSetMode(DM_CMD_MOTOR_MODE, yaw_motor);
         DMMotorEnable(yaw_motor);
@@ -198,3 +282,16 @@ void GimbalTask()
     debug_yaw_now = yaw_cmd_recv.yaw_angle;
     CANCommSend(yaw_can_comm, (uint8_t *)&yaw_feedback_send);
 }
+
+#ifdef BENCH_YAW
+/* 台架入口复用正式版的 Yaw 电机和云台 IMU 接收通道。 */
+DMMotorInstance *GimbalBenchMotor(void)
+{
+    return yaw_motor;
+}
+
+CANCommInstance *GimbalBenchComm(void)
+{
+    return yaw_can_comm;
+}
+#endif

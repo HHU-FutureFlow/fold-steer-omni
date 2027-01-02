@@ -23,19 +23,14 @@
 /* ==================== 反馈上报方向符号 ==================== */
 /* yaw: 视觉坐标系与云台 yaw 同向, 上报保持原值不翻转(实车已验证 yaw 正常, 勿动) */
 #define SP_FB_YAW_SIGN (1.0f)
-/* pitch: 按实测需要翻转 */
-#define SP_FB_PITCH_SIGN (-1.0f)
+/* pitch: 向上为正, 与 INS.Pitch 同向 */
+#define SP_FB_PITCH_SIGN (1.0f)
 /* pitch 角速度单独一个符号: 轴与"云台 pitch"对齐后, 方向应直接与本地 pitch 速度环同源
- * (本地 other_speed_feedback_ptr = Gyro[0], 见 gimbal.c:209), 故默认同向 +1 */
+ * (本地 other_speed_feedback_ptr = Gyro[0], 见 gimbal.c:209), 故保持同向 +1 */
 #define SP_FB_PITCH_VEL_SIGN (1.0f)
-/* 四元数与 pitch 上报方向对齐:
- * 视觉侧姿态角不是取 tx.yaw/tx.pitch, 而是由 q 重建旋转矩阵后取
- *   gimbal_yaw   = atan2(R(1,0), R(0,0))
- *   gimbal_pitch = atan2(-R(2,0), hypot(R(0,0), R(1,0)))
- * 因此把 q_rel 的 x、y 分量取负(w 与 z 不变): 该变换下 R(0,0)、R(1,0) 不变(yaw 保持原样),
- * 而 R(2,0) 取反(视觉 pitch 反号), 与 tx.pitch = SP_FB_PITCH_SIGN * rel_pitch 保持一致。
- * 置 0 则恢复 q_rel 原样直传(此前视觉 pitch 反向漂的状态) */
-#define SP_FB_QUAT_PITCH_FLIP (1)
+/* 四元数保持 INS 原始方向: 视觉侧由 q 重建的 pitch 与 INS.Pitch 同号, 向上为正.
+ * 置 1 会额外翻转 q 的 x/y 分量, 只有旧版"pitch 向下为正"的视觉端才需要. */
+#define SP_FB_QUAT_PITCH_FLIP (0)
 /* 0: 直接上传绝对姿态 INS.q/INS.Yaw/INS.Pitch(与本地角度环同零位)
  * 1: 旧版相对上电初角 q_rel = q0^-1 * INS.q(仅用于对比/回退) */
 #define SP_FB_USE_REL_ZERO_QUAT (0)
